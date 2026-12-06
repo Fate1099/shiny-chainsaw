@@ -96,7 +96,12 @@ jobs:
       - name: Build .deb
         run: |
           dpkg-buildpackage -b -uc -us
-          cp ../shiny-chainsaw_*.deb "$GITHUB_WORKSPACE"
+          version="$(dpkg-parsechangelog -SVersion)"
+          arch="$(dpkg --print-architecture)"
+          # Both Debian jobs produce the same filename, so include the suite in
+          # the release asset name to avoid a duplicate-asset upload failure.
+          cp "../shiny-chainsaw_${version}_${arch}.deb" \
+            "shiny-chainsaw_${version}_debian${{ matrix.debian }}_${arch}.deb"
 
       - name: Upload .deb
         uses: actions/upload-artifact@v4
@@ -123,28 +128,35 @@ jobs:
 
       - name: Create the release
         run: |
-          mapfile -t files < <(find artifacts -type f)
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
-          else
+          set -o pipefail
+          : > release-error.txt
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" \
               --title "Shiny Chainsaw $GITHUB_REF_NAME" \
-              --generate-notes \
-              "${files[@]}" 2>&1 | tee release-error.txt
+              --generate-notes 2>&1 | tee -a release-error.txt
           fi
-        continue-on-error: true
 
-      # If the release still does not exist, publish the error as an issue so it
-      # is readable without signing in to the Actions log.
+          mapfile -t files < <(find artifacts -type f | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no artifact files found" | tee -a release-error.txt
+            exit 1
+          fi
+          printf 'Uploading %d files:\n' "${#files[@]}"
+          printf '  %s\n' "${files[@]}"
+          for file in "${files[@]}"; do
+            gh release upload "$GITHUB_REF_NAME" "$file" --clobber \
+              2>&1 | tee -a release-error.txt
+          done
+
+      # Publish the captured output as an issue so it is readable without
+      # signing in to the Actions log.
       - name: Report a failure
-        if: always()
+        if: failure()
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh api -X POST "/repos/$GITHUB_REPOSITORY/issues" \
-              -f title="release job failed for $GITHUB_REF_NAME" \
-              -f body="gh release create returned:
+          gh api -X POST "/repos/$GITHUB_REPOSITORY/issues" \
+            -f title="release job failed for $GITHUB_REF_NAME" \
+            -f body="Release upload failed. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
 
-            ```
-            $(cat release-error.txt)
-            ```"
-          fi
+          \`\`\`
+          $(cat release-error.txt 2>/dev/null || echo 'no output captured; see the run log')
+          \`\`\`"
