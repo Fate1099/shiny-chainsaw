@@ -112,6 +112,9 @@ jobs:
   release:
     needs: [source, rpm, deb]
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-release-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
       issues: write
