@@ -147,7 +147,10 @@ that archive to `rpmbuild` in a `fedora:44` container (the spec's `%check` runs
 every suite), builds `.deb`s in `debian:12` and `debian:13` containers, and
 attaches everything to a GitHub Release. `ci.yml` only runs on pushes to `main`
 and pull requests. The `release` job has no checkout, so its `gh` commands rely
-on the job-level `GH_TOKEN`/`GH_REPO` env; do not remove them.
+on the job-level `GH_TOKEN`/`GH_REPO` env; do not remove them. Release asset
+names must be unique (the Debian matrix renames its `.deb` with the suite),
+and keep the single publisher job plus its concurrency group: `gh release
+create` can delete the whole release when any asset upload fails.
 
 ## Conventions
 
