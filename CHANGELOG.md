@@ -19,7 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Pikchr C source. SVG output is rasterised with librsvg when available; the
   source remains the fallback otherwise.
 - Adaptive tables: cells are wrapping labels in an anchored grid instead of a
-  fixed-width monospace block.
+  fixed-width monospace block, with theme-aware zebra striping.
 - Adaptive images and diagrams: they rescale when the text view resizes.
 - Monospace is now reserved for code spans and code blocks; literal raw HTML
   uses proportional text.

@@ -86,6 +86,21 @@ static GtkLabel* label_containing(GPtrArray* labels, const gchar* needle)
     return NULL;
 }
 
+static gboolean label_has_class(GtkLabel* label, const gchar* class_name)
+{
+    return gtk_style_context_has_class(gtk_widget_get_style_context(GTK_WIDGET(label)), class_name);
+}
+
+static gboolean any_label_has_class(GPtrArray* labels, const gchar* class_name)
+{
+    for (guint i = 0; i < labels->len; i++)
+    {
+        if (label_has_class(g_ptr_array_index(labels, i), class_name))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static GdkPixbuf* image_original(GtkWidget* image)
 {
     return g_object_get_data(G_OBJECT(image), "md-original-pixbuf");
@@ -232,6 +247,9 @@ int main(void)
     assert(any_label_contains(labels, "A deliberately long description"));
     assert(any_label_contains(labels, "Second row with a link."));
     assert(any_label_contains(labels, "code"));
+    assert(any_label_has_class(labels, "md-table-cell"));
+    assert(any_label_has_class(labels, "md-table-header"));
+    assert(any_label_has_class(labels, "md-table-stripe"));
 
     GtkLabel* long_cell = label_containing(labels, "A deliberately long description");
     assert(long_cell != NULL);

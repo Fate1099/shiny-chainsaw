@@ -795,6 +795,30 @@ static void append_pango_markup(const MdNode* node, GString* out)
     }
 }
 
+static void ensure_table_css(void)
+{
+    static GtkCssProvider* provider = NULL;
+    if (provider != NULL)
+        return;
+
+    provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_data(provider,
+                                    ".md-table-cell {"
+                                    "  padding: 4px 6px;"
+                                    "  border-radius: 3px;"
+                                    "}"
+                                    ".md-table-header {"
+                                    "  background-color: alpha(@theme_fg_color, 0.12);"
+                                    "}"
+                                    ".md-table-stripe {"
+                                    "  background-color: alpha(@theme_fg_color, 0.07);"
+                                    "}",
+                                    -1, NULL);
+    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
+                                              GTK_STYLE_PROVIDER(provider),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
 static gboolean table_link_activated(GtkLabel* label, const gchar* uri, gpointer user_data)
 {
     (void)user_data;
@@ -875,6 +899,7 @@ static void render_table(const MdNode* node, RenderCtx* ctx)
     if (ncols == 0)
         return;
 
+    ensure_table_css();
     GtkWidget* frame = gtk_frame_new(NULL);
     gtk_frame_set_shadow_type(GTK_FRAME(frame), GTK_SHADOW_IN);
     gtk_widget_set_margin_top(frame, 6);
@@ -894,6 +919,12 @@ static void render_table(const MdNode* node, RenderCtx* ctx)
             const MdNode* cell =
                 c < row->children->len ? g_ptr_array_index(row->children, c) : NULL;
             GtkWidget* label = table_cell_label(cell, row->header);
+            GtkStyleContext* style = gtk_widget_get_style_context(label);
+            gtk_style_context_add_class(style, "md-table-cell");
+            if (row->header)
+                gtk_style_context_add_class(style, "md-table-header");
+            else if (r % 2 == 0)
+                gtk_style_context_add_class(style, "md-table-stripe");
             gtk_grid_attach(GTK_GRID(grid), label, (gint)c, (gint)r, 1, 1);
         }
     }

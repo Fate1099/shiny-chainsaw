@@ -1,6 +1,6 @@
 Name:           shiny-chainsaw
 Version:        0.1.0
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Lightweight Markdown viewer for technical docs
 
 License:        MIT
@@ -60,6 +60,9 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &> /dev/null || :
 %{_mandir}/man1/shiny-chainsaw.1*
 
 %changelog
+* Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.1.0-3
+- Add theme-aware zebra striping to table rows.
+
 * Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.1.0-2
 - Markdown Extra support, adaptive table/image rendering, and local
   Graphviz/Pikchr diagrams.
