@@ -919,13 +919,20 @@ static void render_table(const MdNode* node, RenderCtx* ctx)
             const MdNode* cell =
                 c < row->children->len ? g_ptr_array_index(row->children, c) : NULL;
             GtkWidget* label = table_cell_label(cell, row->header);
-            GtkStyleContext* style = gtk_widget_get_style_context(label);
+            GtkWidget* cell_box = gtk_event_box_new();
+            gtk_event_box_set_visible_window(GTK_EVENT_BOX(cell_box), TRUE);
+            gtk_event_box_set_above_child(GTK_EVENT_BOX(cell_box), FALSE);
+            gtk_widget_set_hexpand(cell_box, TRUE);
+            gtk_container_add(GTK_CONTAINER(cell_box), label);
+
+            GtkStyleContext* style = gtk_widget_get_style_context(cell_box);
             gtk_style_context_add_class(style, "md-table-cell");
             if (row->header)
                 gtk_style_context_add_class(style, "md-table-header");
             else if (r % 2 == 0)
                 gtk_style_context_add_class(style, "md-table-stripe");
-            gtk_grid_attach(GTK_GRID(grid), label, (gint)c, (gint)r, 1, 1);
+
+            gtk_grid_attach(GTK_GRID(grid), cell_box, (gint)c, (gint)r, 1, 1);
         }
     }
 

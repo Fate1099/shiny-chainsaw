@@ -86,16 +86,12 @@ static GtkLabel* label_containing(GPtrArray* labels, const gchar* needle)
     return NULL;
 }
 
-static gboolean label_has_class(GtkLabel* label, const gchar* class_name)
+static gboolean any_widget_has_class(GPtrArray* widgets, const gchar* class_name)
 {
-    return gtk_style_context_has_class(gtk_widget_get_style_context(GTK_WIDGET(label)), class_name);
-}
-
-static gboolean any_label_has_class(GPtrArray* labels, const gchar* class_name)
-{
-    for (guint i = 0; i < labels->len; i++)
+    for (guint i = 0; i < widgets->len; i++)
     {
-        if (label_has_class(g_ptr_array_index(labels, i), class_name))
+        GtkWidget* widget = g_ptr_array_index(widgets, i);
+        if (gtk_style_context_has_class(gtk_widget_get_style_context(widget), class_name))
             return TRUE;
     }
     return FALSE;
@@ -247,9 +243,13 @@ int main(void)
     assert(any_label_contains(labels, "A deliberately long description"));
     assert(any_label_contains(labels, "Second row with a link."));
     assert(any_label_contains(labels, "code"));
-    assert(any_label_has_class(labels, "md-table-cell"));
-    assert(any_label_has_class(labels, "md-table-header"));
-    assert(any_label_has_class(labels, "md-table-stripe"));
+
+    GPtrArray* cells = g_ptr_array_new();
+    collect_widgets(view_widget, GTK_TYPE_WIDGET, cells);
+    assert(cells->len >= labels->len);
+    assert(any_widget_has_class(cells, "md-table-cell"));
+    assert(any_widget_has_class(cells, "md-table-header"));
+    assert(any_widget_has_class(cells, "md-table-stripe"));
 
     GtkLabel* long_cell = label_containing(labels, "A deliberately long description");
     assert(long_cell != NULL);
@@ -344,6 +344,7 @@ int main(void)
 
     g_ptr_array_free(images, TRUE);
     g_ptr_array_free(grids, TRUE);
+    g_ptr_array_free(cells, TRUE);
     g_ptr_array_free(labels, TRUE);
     md_node_free(doc);
     gtk_widget_destroy(window);
