@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Wrapped and continued lines inside list items now keep the item's hanging
+  indent instead of falling back to the left margin.
+
 ### Planned
 
 - A CSS theme file in `data/`

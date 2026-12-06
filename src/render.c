@@ -31,7 +31,8 @@ typedef struct
     GtkTextTag* blockquote;
     GtkTextTag* item;
     gboolean tight;
-    gint list_depth; /* nesting depth of the list being rendered */
+    gint list_depth;                  /* nesting depth of the list being rendered */
+    const gchar* continuation_prefix; /* hanging indent for wrapped list lines */
 } RenderCtx;
 
 /* Spaces added per list nesting level (top level = 0). */
@@ -106,12 +107,28 @@ static void create_tags(RenderCtx* ctx)
 
 static void insert_text(RenderCtx* ctx, const char* text, GtkTextTag* tag)
 {
+    gchar* indented = NULL;
+    if (ctx->continuation_prefix != NULL && ctx->continuation_prefix[0] != '\0' &&
+        strchr(text, '\n') != NULL)
+    {
+        GString* out = g_string_new(NULL);
+        for (const char* p = text; *p != '\0'; p++)
+        {
+            g_string_append_c(out, *p);
+            if (*p == '\n')
+                g_string_append(out, ctx->continuation_prefix);
+        }
+        indented = g_string_free(out, FALSE);
+        text = indented;
+    }
+
     GtkTextIter end;
     gtk_text_buffer_get_end_iter(ctx->buffer, &end);
     if (tag != NULL)
         gtk_text_buffer_insert_with_tags(ctx->buffer, &end, text, -1, tag, NULL);
     else
         gtk_text_buffer_insert(ctx->buffer, &end, text, -1);
+    g_free(indented);
 }
 
 /* Apply `tag` from a captured char offset to the current end. Offsets are
@@ -698,6 +715,14 @@ static void render_inline_children(const MdNode* node, RenderCtx* ctx)
 /* Blocks                                                              */
 /* ------------------------------------------------------------------ */
 
+static void render_paragraph_inline(const MdNode* para, RenderCtx* ctx, const gchar* prefix)
+{
+    const gchar* saved = ctx->continuation_prefix;
+    ctx->continuation_prefix = prefix;
+    render_inline_children(para, ctx);
+    ctx->continuation_prefix = saved;
+}
+
 static void render_list_item(const MdNode* item, const char* marker, RenderCtx* ctx)
 {
     gboolean prev_tight = ctx->tight;
@@ -717,6 +742,9 @@ static void render_list_item(const MdNode* item, const char* marker, RenderCtx* 
         insert_text(ctx, marker, NULL);
     }
 
+    gint content_column = gtk_text_buffer_get_char_count(ctx->buffer) - start;
+    gchar* prefix = g_strnfill((gsize)content_column, ' ');
+
     /* A single tight paragraph renders inline; otherwise render blocks. */
     if (item->children->len == 1 &&
         ((const MdNode*)g_ptr_array_index(item->children, 0))->kind == MD_NODE_PARAGRAPH &&
@@ -724,14 +752,27 @@ static void render_list_item(const MdNode* item, const char* marker, RenderCtx* 
     {
         const MdNode* para = g_ptr_array_index(item->children, 0);
         gint item_start = gtk_text_buffer_get_char_count(ctx->buffer);
-        render_inline_children(para, ctx);
+        render_paragraph_inline(para, ctx, prefix);
         apply_tag_from(ctx, ctx->item, item_start);
         insert_text(ctx, "\n", NULL);
+        g_free(prefix);
         return;
     }
 
     for (guint i = 0; i < item->children->len; i++)
-        render_block(g_ptr_array_index(item->children, i), ctx);
+    {
+        const MdNode* child = g_ptr_array_index(item->children, i);
+        if (child->kind == MD_NODE_PARAGRAPH)
+        {
+            render_paragraph_inline(child, ctx, prefix);
+            insert_text(ctx, "\n\n", NULL);
+        }
+        else
+        {
+            render_block(child, ctx);
+        }
+    }
+    g_free(prefix);
 
     apply_tag_from(ctx, ctx->item, start);
 }

@@ -9,12 +9,17 @@
 #include <stdio.h>
 #include <string.h>
 
-static gboolean buffer_contains(GtkTextBuffer* buffer, const gchar* needle)
+static gchar* buffer_text(GtkTextBuffer* buffer)
 {
     GtkTextIter start, end;
     gtk_text_buffer_get_start_iter(buffer, &start);
     gtk_text_buffer_get_end_iter(buffer, &end);
-    gchar* text = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+    return gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+}
+
+static gboolean buffer_contains(GtkTextBuffer* buffer, const gchar* needle)
+{
+    gchar* text = buffer_text(buffer);
     gboolean found = strstr(text, needle) != NULL;
     g_free(text);
     return found;
@@ -342,6 +347,22 @@ int main(void)
     expected_images++;
 #endif
     assert(images->len >= expected_images);
+
+    /* Wrapped/continued list lines keep the hanging indent of the item. */
+    MdNode* lists = parse_all("- first line\n"
+                              "  continued line\n"
+                              "- hard break here  \n"
+                              "  after the break\n"
+                              "- outer\n"
+                              "  - nested line\n"
+                              "    nested continuation\n");
+    md_render_to_buffer(lists, &options);
+    gchar* list_text = buffer_text(buffer);
+    assert(strstr(list_text, "\n      continued line") != NULL);
+    assert(strstr(list_text, "\n      after the break") != NULL);
+    assert(strstr(list_text, "\n          nested continuation") != NULL);
+    g_free(list_text);
+    md_node_free(lists);
 
     g_ptr_array_free(images, TRUE);
     g_ptr_array_free(grids, TRUE);
