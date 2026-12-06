@@ -1,3 +1,11 @@
+shiny-chainsaw (0.2.0-1) unstable; urgency=low
+
+  * New release: Markdown Extra, local Graphviz and Pikchr diagrams, adaptive
+    tables and images, search highlighting, sidebar ellipsis, and GNOME
+    integration fixes.
+
+ -- jimipohlers <jimipohlers@outlook.de>  Sun, 06 Dec 2026 21:42:29 +0100
+
 shiny-chainsaw (0.1.0-1) unstable; urgency=low
 
   * First packaged release: CommonMark and GFM rendering, live reload of the

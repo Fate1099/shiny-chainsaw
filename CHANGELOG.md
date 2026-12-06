@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Planned
+
+- A CSS theme file in `data/`
+- A Flatpak manifest for Flathub, now that the application id is a
+  reverse-DNS one
+
+## [0.2.0] - 2026-12-06
+
 ### Added
 
 - Markdown Extra support: tables, definition lists, footnotes (including
@@ -34,14 +42,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the existing window instead of leaving the desktop launch spinner behind.
 - The desktop entry points at the installed reverse-DNS icon and declares
   `StartupWMClass`, and the app follows the GNOME dark colour scheme.
-
-### Planned
-
-- Adaptive rendering: reserve monospace for code only and replace the
-  fixed-width table block with wrapping table widgets
-- A CSS theme file in `data/`
-- A Flatpak manifest for Flathub, now that the application id is a
-  reverse-DNS one
 
 ## [0.1.0] - 2026-10-23
 
