@@ -1,6 +1,18 @@
 #include "render.h"
 
 #include <libsoup/soup.h>
+#include <stdlib.h>
+
+#ifdef HAVE_GRAPHVIZ
+#include <cgraph.h>
+#include <gvc.h>
+#endif
+
+#ifdef HAVE_PIKCHR
+#include <cairo.h>
+#include <librsvg/rsvg.h>
+#include <pikchr.h>
+#endif
 
 typedef struct
 {
@@ -18,7 +30,6 @@ typedef struct
     GtkTextTag* link;
     GtkTextTag* blockquote;
     GtkTextTag* item;
-    GtkTextTag* table;
     gboolean tight;
     gint list_depth; /* nesting depth of the list being rendered */
 } RenderCtx;
@@ -87,11 +98,6 @@ static void create_tags(RenderCtx* ctx)
     ctx->codeblock = get_tag(b, "md-codeblock");
     if (ctx->codeblock == NULL)
         ctx->codeblock = gtk_text_buffer_create_tag(b, "md-codeblock", "family", "monospace", NULL);
-
-    ctx->table = get_tag(b, "md-table");
-    if (ctx->table == NULL)
-        ctx->table = gtk_text_buffer_create_tag(b, "md-table", "family", "monospace", "background",
-                                                "#f6f8fa", NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -177,7 +183,7 @@ static void md_image_load_free(MdImageLoad* data)
     g_object_unref(data->image);
     g_object_unref(data->widget);
     g_object_unref(data->view);
-    g_object_unref(data->loads);
+    g_ptr_array_unref(data->loads);
     g_object_unref(data->cancel);
     g_free(data->base_dir);
     g_free(data->src);
@@ -209,17 +215,17 @@ static GdkPixbuf* decode_pixbuf(const guchar* bytes, gsize len)
 
 /* Scale down (never up) to the cap, or to the viewport width when max_width
  * is 0. Queried at load time so it tracks the window as images arrive. */
-static GdkPixbuf* scale_to_fit(MdImageLoad* data, GdkPixbuf* pixbuf)
+static GdkPixbuf* scale_pixbuf_to_fit(GdkPixbuf* pixbuf, GtkTextView* view, guint max_width)
 {
     gint w = gdk_pixbuf_get_width(pixbuf);
     gint h = gdk_pixbuf_get_height(pixbuf);
     if (w <= 0 || h <= 0)
         return NULL;
 
-    guint maxw = data->max_width;
+    guint maxw = max_width;
     if (maxw == 0)
     {
-        gint avail = gtk_widget_get_allocated_width(GTK_WIDGET(data->view)) - 80;
+        gint avail = gtk_widget_get_allocated_width(GTK_WIDGET(view)) - 80;
         if (avail > 0)
             maxw = (guint)avail;
         else
@@ -235,6 +241,43 @@ static GdkPixbuf* scale_to_fit(MdImageLoad* data, GdkPixbuf* pixbuf)
     return gdk_pixbuf_scale_simple(pixbuf, nw, nh, GDK_INTERP_BILINEAR);
 }
 
+#define MD_IMAGE_PIXBUF_KEY "md-original-pixbuf"
+#define MD_IMAGE_MAXW_KEY "md-image-max-width"
+
+static void image_apply_size(GtkImage* image, GtkTextView* view, guint max_width)
+{
+    GdkPixbuf* original = g_object_get_data(G_OBJECT(image), MD_IMAGE_PIXBUF_KEY);
+    if (original == NULL)
+        return;
+
+    GdkPixbuf* scaled = scale_pixbuf_to_fit(original, view, max_width);
+    GdkPixbuf* chosen = scaled != NULL ? scaled : original;
+    gtk_image_set_from_pixbuf(image, chosen);
+    gtk_widget_set_size_request(GTK_WIDGET(image), gdk_pixbuf_get_width(chosen),
+                                gdk_pixbuf_get_height(chosen));
+    if (scaled != NULL)
+        g_object_unref(scaled);
+}
+
+static void image_view_resized(GtkWidget* view, GtkAllocation* allocation, gpointer user_data)
+{
+    (void)allocation;
+    GtkImage* image = GTK_IMAGE(user_data);
+    guint max_width = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(image), MD_IMAGE_MAXW_KEY));
+    image_apply_size(image, GTK_TEXT_VIEW(view), max_width);
+}
+
+static GtkWidget* adaptive_image_new(GdkPixbuf* pixbuf, GtkTextView* view, guint max_width)
+{
+    GtkWidget* image = gtk_image_new();
+    g_object_set_data_full(G_OBJECT(image), MD_IMAGE_PIXBUF_KEY, g_object_ref(pixbuf),
+                           g_object_unref);
+    g_object_set_data(G_OBJECT(image), MD_IMAGE_MAXW_KEY, GUINT_TO_POINTER(max_width));
+    image_apply_size(GTK_IMAGE(image), view, max_width);
+    g_signal_connect_object(view, "size-allocate", G_CALLBACK(image_view_resized), image, 0);
+    return image;
+}
+
 /* GtkTextView caches per-line display objects. Revalidating the layout
  * (queue_resize) moves the lines but leaves the stale cached displays in
  * place, so text keeps drawing over the grown image. Re-setting the wrap
@@ -247,6 +290,176 @@ static void force_full_relayout(GtkTextView* view)
     gtk_text_view_set_wrap_mode(view, mode);
     gtk_widget_queue_draw(GTK_WIDGET(view));
 }
+
+/* Anchor a block-level image at the current end of the buffer. */
+static void insert_block_image(GdkPixbuf* pixbuf, RenderCtx* ctx)
+{
+    GtkWidget* image = adaptive_image_new(pixbuf, ctx->view, ctx->max_width);
+    g_object_unref(pixbuf);
+    gtk_widget_show(image);
+
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(ctx->buffer, &end);
+    GtkTextChildAnchor* anchor = gtk_text_buffer_create_child_anchor(ctx->buffer, &end);
+    gtk_text_view_add_child_at_anchor(GTK_TEXT_VIEW(ctx->view), image, anchor);
+    insert_text(ctx, "\n\n", NULL);
+
+    gtk_widget_queue_resize(image);
+    force_full_relayout(ctx->view);
+}
+
+#ifdef HAVE_GRAPHVIZ
+static const char* graphviz_engine(const char* info)
+{
+    if (info == NULL)
+        return NULL;
+    if (g_ascii_strcasecmp(info, "dot") == 0 || g_ascii_strcasecmp(info, "graphviz") == 0)
+        return "dot";
+
+    static const char* ENGINES[] = {"neato", "fdp", "sfdp", "twopi", "circo", "osage", "patchwork"};
+    for (size_t i = 0; i < G_N_ELEMENTS(ENGINES); i++)
+    {
+        if (g_ascii_strcasecmp(info, ENGINES[i]) == 0)
+            return ENGINES[i];
+    }
+    return NULL;
+}
+
+static GBytes* graphviz_png(const char* source, const char* engine)
+{
+    GVC_t* gvc = gvContext();
+    if (gvc == NULL)
+        return NULL;
+
+    Agraph_t* graph = agmemread(source);
+    if (graph == NULL)
+    {
+        gvFreeContext(gvc);
+        return NULL;
+    }
+
+    /* Rasterise at a higher DPI; GdkPixbuf always has a PNG loader, while SVG
+     * support depends on an optional gdk-pixbuf loader. */
+    agsafeset(graph, (char*)"dpi", (char*)"144", (char*)"");
+
+    GBytes* result = NULL;
+    if (gvLayout(gvc, graph, (char*)engine) == 0)
+    {
+        char* data = NULL;
+        size_t len = 0;
+        if (gvRenderData(gvc, graph, (char*)"png", &data, &len) == 0 && data != NULL)
+        {
+            result = g_bytes_new(data, len);
+            gvFreeRenderData(data);
+        }
+        gvFreeLayout(gvc, graph);
+    }
+    agclose(graph);
+    gvFreeContext(gvc);
+    return result;
+}
+
+/* Render a ```dot / ```graphviz / ```neato block as an image.
+ * Returns FALSE when the fence is not Graphviz or rendering fails, so the
+ * caller can fall back to showing the source as a code block. */
+static gboolean render_graphviz_block(const MdNode* node, RenderCtx* ctx)
+{
+    const char* engine = graphviz_engine(node->info);
+    if (engine == NULL)
+        return FALSE;
+
+    GBytes* png = graphviz_png(node->literal, engine);
+    if (png == NULL)
+        return FALSE;
+
+    gsize png_len = 0;
+    const guchar* png_data = g_bytes_get_data(png, &png_len);
+    GdkPixbuf* pixbuf = decode_pixbuf(png_data, png_len);
+    g_bytes_unref(png);
+    if (pixbuf == NULL)
+        return FALSE;
+
+    insert_block_image(pixbuf, ctx);
+    return TRUE;
+}
+#endif
+
+#ifdef HAVE_PIKCHR
+static GdkPixbuf* pikchr_pixbuf(const char* source)
+{
+    int width = 0;
+    int height = 0;
+    char* svg = pikchr(source, "pikchr", 0, &width, &height);
+    if (svg == NULL || width <= 0 || height <= 0)
+    {
+        free(svg);
+        return NULL;
+    }
+
+    GError* error = NULL;
+    RsvgHandle* handle = rsvg_handle_new_from_data((const guint8*)svg, strlen(svg), &error);
+    free(svg);
+    if (handle == NULL)
+    {
+        g_clear_error(&error);
+        return NULL;
+    }
+
+    /* Pikchr's SVG has a viewBox but no intrinsic pixel size, so use the
+     * dimensions returned by pikchr() itself. */
+    gdouble intrinsic_width = width;
+    gdouble intrinsic_height = height;
+
+    /* Render at 2x for scaling headroom, bounded so huge diagrams stay sane. */
+    double scale = 2.0;
+    const double max_pixels = 4096.0;
+    if (intrinsic_width * scale > max_pixels)
+        scale = max_pixels / intrinsic_width;
+    if (intrinsic_height * scale > max_pixels)
+        scale = MIN(scale, max_pixels / intrinsic_height);
+    if (scale <= 0)
+        scale = 1.0;
+
+    int surface_width = (int)(intrinsic_width * scale);
+    int surface_height = (int)(intrinsic_height * scale);
+    if (surface_width < 1 || surface_height < 1)
+    {
+        g_object_unref(handle);
+        return NULL;
+    }
+
+    cairo_surface_t* surface =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surface_width, surface_height);
+    cairo_t* cr = cairo_create(surface);
+    RsvgRectangle viewport = {0, 0, surface_width, surface_height};
+    gboolean rendered = rsvg_handle_render_document(handle, cr, &viewport, &error);
+    cairo_destroy(cr);
+    g_clear_error(&error);
+    g_object_unref(handle);
+
+    GdkPixbuf* pixbuf = NULL;
+    if (rendered)
+    {
+        cairo_surface_flush(surface);
+        pixbuf = gdk_pixbuf_get_from_surface(surface, 0, 0, surface_width, surface_height);
+    }
+    cairo_surface_destroy(surface);
+    return pixbuf;
+}
+
+static gboolean render_pikchr_block(const MdNode* node, RenderCtx* ctx)
+{
+    if (node->info == NULL || g_ascii_strcasecmp(node->info, "pikchr") != 0)
+        return FALSE;
+
+    GdkPixbuf* pixbuf = pikchr_pixbuf(node->literal);
+    if (pixbuf == NULL)
+        return FALSE;
+
+    insert_block_image(pixbuf, ctx);
+    return TRUE;
+}
+#endif
 
 static void image_finished(MdImageLoad* data, GBytes* bytes)
 {
@@ -263,11 +476,8 @@ static void image_finished(MdImageLoad* data, GBytes* bytes)
 
     if (pixbuf != NULL)
     {
-        GdkPixbuf* scaled = scale_to_fit(data, pixbuf);
-        gtk_image_set_from_pixbuf(data->image, scaled != NULL ? scaled : pixbuf);
-        if (scaled != NULL)
-            g_object_unref(scaled);
-        g_object_unref(pixbuf);
+        g_object_set_data_full(G_OBJECT(data->image), MD_IMAGE_PIXBUF_KEY, pixbuf, g_object_unref);
+        image_apply_size(data->image, data->view, data->max_width);
     }
     else
     {
@@ -344,16 +554,16 @@ static void start_image_load(MdImageLoad* data)
         return;
     }
 
-    gchar* path = NULL;
+    gchar* file_path = NULL;
     if (g_str_has_prefix(src, "file://"))
-        path = g_filename_from_uri(src, NULL, NULL);
+        file_path = g_filename_from_uri(src, NULL, NULL);
     else if (!g_path_is_absolute(src) && data->base_dir != NULL && *data->base_dir != '\0')
-        path = g_build_filename(data->base_dir, src, NULL);
+        file_path = g_build_filename(data->base_dir, src, NULL);
     else
-        path = g_strdup(src);
+        file_path = g_strdup(src);
 
-    GFile* file = (path != NULL) ? g_file_new_for_path(path) : NULL;
-    g_free(path);
+    GFile* file = (file_path != NULL) ? g_file_new_for_path(file_path) : NULL;
+    g_free(file_path);
     if (file == NULL)
     {
         image_finished(data, NULL);
@@ -391,11 +601,23 @@ static void render_inline_children(const MdNode* node, RenderCtx* ctx)
             render_inline_tagged(child, ctx->strikethrough, ctx);
             break;
         case MD_NODE_CODE_SPAN:
-        case MD_NODE_RAW_HTML:
             insert_text(ctx, child->literal, ctx->mono);
+            break;
+        case MD_NODE_RAW_HTML:
+            insert_text(ctx, child->literal, NULL);
             break;
         case MD_NODE_LINK:
             render_inline_tagged(child, ctx->link, ctx);
+            break;
+        case MD_NODE_FOOTNOTE_REF:
+        {
+            gchar* label = g_strdup_printf("[%d]", child->footnote_number);
+            insert_text(ctx, label, ctx->link);
+            g_free(label);
+            break;
+        }
+        case MD_NODE_ABBREVIATION:
+            insert_text(ctx, child->literal, NULL);
             break;
         case MD_NODE_IMAGE:
         {
@@ -408,10 +630,13 @@ static void render_inline_children(const MdNode* node, RenderCtx* ctx)
             }
 
             GtkWidget* image = gtk_image_new();
+            g_object_set_data(G_OBJECT(image), MD_IMAGE_MAXW_KEY, GUINT_TO_POINTER(ctx->max_width));
+            g_signal_connect_object(ctx->view, "size-allocate", G_CALLBACK(image_view_resized),
+                                    image, 0);
             gtk_widget_set_tooltip_text(image, alt->str);
 
             /* Alt text is shown as a caption under the image. */
-            GtkWidget* box = image;
+            GtkWidget* image_widget = image;
             if (alt->len > 0)
             {
                 GtkWidget* caption = gtk_label_new(alt->str);
@@ -424,26 +649,26 @@ static void render_inline_children(const MdNode* node, RenderCtx* ctx)
                 gtk_label_set_attributes(GTK_LABEL(caption), attrs);
                 pango_attr_list_unref(attrs);
 
-                box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-                gtk_box_pack_start(GTK_BOX(box), image, FALSE, FALSE, 0);
-                gtk_box_pack_start(GTK_BOX(box), caption, FALSE, FALSE, 0);
+                image_widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+                gtk_box_pack_start(GTK_BOX(image_widget), image, FALSE, FALSE, 0);
+                gtk_box_pack_start(GTK_BOX(image_widget), caption, FALSE, FALSE, 0);
                 gtk_widget_show(caption);
             }
             gtk_widget_show(image);
-            gtk_widget_show(box);
+            gtk_widget_show(image_widget);
 
             GtkTextIter end;
             gtk_text_buffer_get_end_iter(ctx->buffer, &end);
             GtkTextChildAnchor* anchor = gtk_text_buffer_create_child_anchor(ctx->buffer, &end);
-            gtk_text_view_add_child_at_anchor(GTK_TEXT_VIEW(ctx->view), box, anchor);
+            gtk_text_view_add_child_at_anchor(GTK_TEXT_VIEW(ctx->view), image_widget, anchor);
 
             MdImageLoad* data = g_new0(MdImageLoad, 1);
             data->image = GTK_IMAGE(g_object_ref(image));
-            data->widget = g_object_ref(box);
+            data->widget = g_object_ref(image_widget);
             data->view = GTK_TEXT_VIEW(g_object_ref(ctx->view));
             data->session = ctx->session;
             data->cancel = g_cancellable_new();
-            data->loads = g_object_ref(view_loads(GTK_TEXT_VIEW(ctx->view)));
+            data->loads = g_ptr_array_ref(view_loads(GTK_TEXT_VIEW(ctx->view)));
             data->max_width = ctx->max_width;
             data->base_dir = g_strdup(ctx->base_dir);
             data->src = g_strdup(child->literal);
@@ -500,126 +725,191 @@ static void render_list_item(const MdNode* item, const char* marker, RenderCtx* 
     apply_tag_from(ctx, ctx->item, start);
 }
 
-/* GFM tables are drawn as an aligned monospace block with pipes, dashes,
- * and per-column alignment padding. Cells keep their inline tags (bold,
- * links, code) because the block-wide table tag only sets family/background. */
-static gint utf8_display_width(const char* s)
-{
-    gint w = 0;
-    const char* p = s;
-    while (*p != '\0')
-    {
-        gunichar c = g_utf8_get_char(p);
-        w += g_unichar_iswide(c) ? 2 : 1;
-        p = g_utf8_next_char(p);
-    }
-    return w;
-}
-
-/* Glyph width of an inline subtree (text, code, and nested formatting). */
-static gint inline_display_width(const MdNode* node)
+/* Tables are anchored widgets, not monospace text. Cells wrap to the available
+ * width and keep their inline formatting. */
+static void append_pango_markup(const MdNode* node, GString* out)
 {
     switch (node->kind)
     {
     case MD_NODE_TEXT:
-    case MD_NODE_CODE_SPAN:
-        return utf8_display_width(node->literal);
-    default:
+    case MD_NODE_ABBREVIATION:
+    {
+        gchar* escaped = g_markup_escape_text(node->literal != NULL ? node->literal : "", -1);
+        g_string_append(out, escaped);
+        g_free(escaped);
         break;
     }
-    gint w = 0;
-    if (node->children != NULL)
+    case MD_NODE_CODE_SPAN:
     {
-        for (guint i = 0; i < node->children->len; i++)
-            w += inline_display_width(g_ptr_array_index(node->children, i));
+        gchar* escaped = g_markup_escape_text(node->literal, -1);
+        g_string_append_printf(out, "<tt>%s</tt>", escaped);
+        g_free(escaped);
+        break;
     }
-    return w;
+    case MD_NODE_EMPHASIS:
+        g_string_append(out, "<i>");
+        for (guint i = 0; i < node->children->len; i++)
+            append_pango_markup(g_ptr_array_index(node->children, i), out);
+        g_string_append(out, "</i>");
+        break;
+    case MD_NODE_STRONG:
+        g_string_append(out, "<b>");
+        for (guint i = 0; i < node->children->len; i++)
+            append_pango_markup(g_ptr_array_index(node->children, i), out);
+        g_string_append(out, "</b>");
+        break;
+    case MD_NODE_STRIKETHROUGH:
+        g_string_append(out, "<s>");
+        for (guint i = 0; i < node->children->len; i++)
+            append_pango_markup(g_ptr_array_index(node->children, i), out);
+        g_string_append(out, "</s>");
+        break;
+    case MD_NODE_LINK:
+    {
+        gchar* href = g_markup_escape_text(node->literal, -1);
+        g_string_append_printf(out, "<a href=\"%s\">", href);
+        g_free(href);
+        for (guint i = 0; i < node->children->len; i++)
+            append_pango_markup(g_ptr_array_index(node->children, i), out);
+        g_string_append(out, "</a>");
+        break;
+    }
+    case MD_NODE_HARD_BREAK:
+        g_string_append_c(out, '\n');
+        break;
+    case MD_NODE_RAW_HTML:
+    {
+        gchar* escaped = g_markup_escape_text(node->literal, -1);
+        g_string_append(out, escaped);
+        g_free(escaped);
+        break;
+    }
+    case MD_NODE_FOOTNOTE_REF:
+        g_string_append_printf(out, "<sup>%d</sup>", node->footnote_number);
+        break;
+    default:
+        if (node->children != NULL)
+            for (guint i = 0; i < node->children->len; i++)
+                append_pango_markup(g_ptr_array_index(node->children, i), out);
+        break;
+    }
+}
+
+static gboolean table_link_activated(GtkLabel* label, const gchar* uri, gpointer user_data)
+{
+    (void)user_data;
+    GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(label));
+    GError* error = NULL;
+    gtk_show_uri_on_window(GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL, uri,
+                           GDK_CURRENT_TIME, &error);
+    g_clear_error(&error);
+    return TRUE;
+}
+
+static GtkWidget* table_cell_label(const MdNode* cell, gboolean header)
+{
+    if (cell == NULL)
+    {
+        GtkWidget* empty = gtk_label_new("");
+        gtk_widget_set_hexpand(empty, TRUE);
+        return empty;
+    }
+
+    GString* markup = g_string_new(NULL);
+    if (header)
+        g_string_append(markup, "<b>");
+    append_pango_markup(cell, markup);
+    if (header)
+        g_string_append(markup, "</b>");
+
+    GtkWidget* label = gtk_label_new(NULL);
+    gtk_label_set_markup(GTK_LABEL(label), markup->str);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_line_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    gtk_widget_set_hexpand(label, TRUE);
+    gtk_widget_set_halign(label, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(label, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(label, 4);
+    gtk_widget_set_margin_end(label, 4);
+    gtk_widget_set_margin_top(label, 2);
+    gtk_widget_set_margin_bottom(label, 2);
+
+    switch (cell->align)
+    {
+    case MD_ALIGN_CENTER:
+        gtk_label_set_xalign(GTK_LABEL(label), 0.5f);
+        gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+        break;
+    case MD_ALIGN_RIGHT:
+        gtk_label_set_xalign(GTK_LABEL(label), 1.0f);
+        gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_RIGHT);
+        break;
+    default:
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_LEFT);
+        break;
+    }
+
+    g_signal_connect(label, "activate-link", G_CALLBACK(table_link_activated), NULL);
+    g_string_free(markup, TRUE);
+    return label;
+}
+
+static void table_view_resized(GtkWidget* view, GtkAllocation* allocation, gpointer user_data)
+{
+    GtkWidget* frame = GTK_WIDGET(user_data);
+    gint width = allocation != NULL ? allocation->width : gtk_widget_get_allocated_width(view);
+    gint available = width - 80;
+    if (available < 240)
+        available = 240;
+    gtk_widget_set_size_request(frame, available, -1);
 }
 
 static void render_table(const MdNode* node, RenderCtx* ctx)
 {
-    gint start = gtk_text_buffer_get_char_count(ctx->buffer);
-
-    gint ncols = 0;
-    if (node->children->len > 0)
-        ncols = (gint)((const MdNode*)g_ptr_array_index(node->children, 0))->children->len;
-    if (ncols <= 0)
+    if (node->children->len == 0)
+        return;
+    const MdNode* first_row = g_ptr_array_index(node->children, 0);
+    guint ncols = first_row->children != NULL ? first_row->children->len : 0;
+    if (ncols == 0)
         return;
 
-    gint* widths = g_new0(gint, (gsize)ncols);
-    for (guint r = 0; r < node->children->len; r++)
-    {
-        const MdNode* row = g_ptr_array_index(node->children, r);
-        for (gint c = 0; c < ncols && (guint)c < row->children->len; c++)
-        {
-            gint w = inline_display_width(g_ptr_array_index(row->children, c)) + 2;
-            if (w > widths[c])
-                widths[c] = w;
-        }
-    }
+    GtkWidget* frame = gtk_frame_new(NULL);
+    gtk_frame_set_shadow_type(GTK_FRAME(frame), GTK_SHADOW_IN);
+    gtk_widget_set_margin_top(frame, 6);
+    gtk_widget_set_margin_bottom(frame, 6);
+
+    GtkWidget* grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+    gtk_container_set_border_width(GTK_CONTAINER(grid), 8);
+    gtk_container_add(GTK_CONTAINER(frame), grid);
 
     for (guint r = 0; r < node->children->len; r++)
     {
         const MdNode* row = g_ptr_array_index(node->children, r);
-        insert_text(ctx, "|", NULL);
-        for (gint c = 0; c < ncols; c++)
+        for (guint c = 0; c < ncols; c++)
         {
-            gchar* pad;
-            if ((guint)c < row->children->len)
-            {
-                const MdNode* cell = g_ptr_array_index(row->children, c);
-                gint avail = widths[c] - inline_display_width(cell);
-                gint left = 1, right = avail - 1;
-                if (cell->align == MD_ALIGN_CENTER)
-                {
-                    left = avail / 2;
-                    right = avail - left;
-                }
-                else if (cell->align == MD_ALIGN_RIGHT)
-                {
-                    left = avail;
-                    right = 0;
-                }
-                if (left > 0)
-                {
-                    pad = g_strnfill((gsize)left, ' ');
-                    insert_text(ctx, pad, NULL);
-                    g_free(pad);
-                }
-                render_inline_children(cell, ctx);
-                if (right > 0)
-                {
-                    pad = g_strnfill((gsize)right, ' ');
-                    insert_text(ctx, pad, NULL);
-                    g_free(pad);
-                }
-            }
-            else
-            {
-                pad = g_strnfill((gsize)widths[c], ' ');
-                insert_text(ctx, pad, NULL);
-                g_free(pad);
-            }
-            insert_text(ctx, "|", NULL);
-        }
-        insert_text(ctx, "\n", NULL);
-
-        if (r == 0)
-        {
-            insert_text(ctx, "|", NULL);
-            for (gint c = 0; c < ncols; c++)
-            {
-                gchar* dash = g_strnfill((gsize)widths[c], '-');
-                insert_text(ctx, dash, NULL);
-                g_free(dash);
-                insert_text(ctx, "|", NULL);
-            }
-            insert_text(ctx, "\n", NULL);
+            const MdNode* cell =
+                c < row->children->len ? g_ptr_array_index(row->children, c) : NULL;
+            GtkWidget* label = table_cell_label(cell, row->header);
+            gtk_grid_attach(GTK_GRID(grid), label, (gint)c, (gint)r, 1, 1);
         }
     }
 
-    apply_tag_from(ctx, ctx->table, start);
-    g_free(widths);
+    gtk_widget_show_all(frame);
+    g_signal_connect_object(ctx->view, "size-allocate", G_CALLBACK(table_view_resized), frame, 0);
+    table_view_resized(GTK_WIDGET(ctx->view), NULL, frame);
+
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(ctx->buffer, &end);
+    GtkTextChildAnchor* anchor = gtk_text_buffer_create_child_anchor(ctx->buffer, &end);
+    gtk_text_view_add_child_at_anchor(GTK_TEXT_VIEW(ctx->view), frame, anchor);
+    insert_text(ctx, "\n", NULL);
+
+    gtk_widget_queue_resize(frame);
+    force_full_relayout(ctx->view);
 }
 
 static void render_list(const MdNode* node, RenderCtx* ctx)
@@ -680,13 +970,78 @@ static void render_block(const MdNode* node, RenderCtx* ctx)
         insert_text(ctx, "\n", NULL);
         break;
 
+    case MD_NODE_DEFINITION_LIST:
+        for (guint i = 0; i < node->children->len; i++)
+            render_block(g_ptr_array_index(node->children, i), ctx);
+        insert_text(ctx, "\n", NULL);
+        break;
+
+    case MD_NODE_DEFINITION_TERM:
+        render_inline_tagged(node, ctx->bold, ctx);
+        insert_text(ctx, "\n", NULL);
+        break;
+
+    case MD_NODE_DEFINITION:
+    {
+        gint start = gtk_text_buffer_get_char_count(ctx->buffer);
+        insert_text(ctx, "  ", NULL);
+        if (node->tight)
+        {
+            for (guint i = 0; i < node->children->len; i++)
+            {
+                const MdNode* child = g_ptr_array_index(node->children, i);
+                if (child->kind == MD_NODE_PARAGRAPH)
+                {
+                    render_inline_children(child, ctx);
+                    insert_text(ctx, "\n", NULL);
+                }
+                else
+                {
+                    render_block(child, ctx);
+                }
+            }
+        }
+        else
+        {
+            for (guint i = 0; i < node->children->len; i++)
+                render_block(g_ptr_array_index(node->children, i), ctx);
+        }
+        apply_tag_from(ctx, ctx->item, start);
+        break;
+    }
+
+    case MD_NODE_FOOTNOTE_SECTION:
+        insert_text(ctx, "\n", NULL);
+        for (guint i = 0; i < node->children->len; i++)
+            render_block(g_ptr_array_index(node->children, i), ctx);
+        break;
+
+    case MD_NODE_FOOTNOTE_DEF:
+    {
+        gchar* label = g_strdup_printf("[%s] ", node->literal);
+        insert_text(ctx, label, ctx->link);
+        g_free(label);
+        for (guint i = 0; i < node->children->len; i++)
+            render_block(g_ptr_array_index(node->children, i), ctx);
+        insert_text(ctx, "\n", NULL);
+        break;
+    }
+
     case MD_NODE_CODE_BLOCK:
+#ifdef HAVE_PIKCHR
+        if (render_pikchr_block(node, ctx))
+            break;
+#endif
+#ifdef HAVE_GRAPHVIZ
+        if (render_graphviz_block(node, ctx))
+            break;
+#endif
         insert_text(ctx, node->literal, ctx->codeblock);
         insert_text(ctx, "\n\n", NULL);
         break;
 
     case MD_NODE_HTML_BLOCK:
-        insert_text(ctx, node->literal, ctx->codeblock);
+        insert_text(ctx, node->literal, NULL);
         insert_text(ctx, "\n", NULL);
         break;
 

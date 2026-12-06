@@ -53,3 +53,10 @@ and styling is applied with named `GtkTextTag`s (`md-heading1`, `md-bold`,
 `md-italic`, `md-mono`, `md-codeblock`, `md-table`, …) rather than Pango markup
 strings, so user content never has to be escaped into a markup language. Raw
 HTML is inserted as literal text; images are anchored as child widgets.
+
+**Monospace is for code only.** Code spans and code blocks stay monospace, but
+prose, literal raw HTML, tables, and diagram fallbacks use proportional,
+adaptive layout. Tables are anchored widgets: each cell is a wrapping label
+inside a `GtkGrid`, so long content reflows instead of relying on pipe
+alignment. Images and diagrams are anchored images whose size follows the
+text view width; they rescale when the window changes size.

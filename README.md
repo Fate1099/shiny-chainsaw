@@ -12,10 +12,18 @@ renderers — the parser lives in-repo and is implemented in pure C.
 - Pure-C Markdown parser (no external renderer, no GTK dependency in the core)
 - Parser unit-testable headlessly
 - Inline image rendering (remote via libsoup3, local files, relative paths)
-- GFM tables with alignment, rendered as an aligned monospace block
+- GFM and Markdown Extra tables rendered as adaptive, wrapping widgets
 - GFM strikethrough, task lists, and autolinks
+- Markdown Extra definition lists, footnotes, abbreviations, and special
+  attributes
+- Local Graphviz diagram rendering for `dot`, `graphviz`, and Graphviz layout
+  fences (when built with `libgvc`)
+- Local Pikchr diagrams from vendored C source (when built with `librsvg`)
+- Images and diagrams rescale with the window
+- Monospace reserved for code spans and code blocks
 - Nested lists indented by depth
-- Raw HTML and HTML comments kept as literal text in the view (nothing is dropped)
+- Raw HTML and HTML comments kept as literal proportional text (nothing is
+  dropped)
 - Live reload: the open file re-renders when it changes on disk, keeping the
   scroll position and the current search results
 - Recent files in the menu, persisted to `<XDG config dir>/shiny-chainsaw/recent.txt`
@@ -27,6 +35,9 @@ renderers — the parser lives in-repo and is implemented in pure C.
 - GTK3 (≥ 3.24) dev headers
 - GLib dev headers
 - libsoup3 dev headers (for remote image loading)
+- Graphviz dev headers (`libgvc`, optional; diagram fences fall back to code
+  blocks when absent)
+- librsvg dev headers (optional; rasterises Pikchr's SVG output for the view)
 
 ## Build & run
 
@@ -48,9 +59,10 @@ meson compile -C build lint                # clang-format + clang-tidy
 The `conformance` suite runs the vendored specs in `tests/spec/` through
 `md_parse` + `md_render_html` and diffs the HTML line by line:
 **652/652 CommonMark** and **677/677 GFM** examples pass. The `render` suite
-drives `md_render_to_buffer` against a real `GtkTextView` and also drives the
-`GtkApplication` for live reload and the recent-file list; both need a display
-and print `skipped` (exit 0) when one is not available.
+drives `md_render_to_buffer` against a real `GtkTextView`, covers the adaptive
+table/image widgets and diagram backends, and drives the `GtkApplication` for
+live reload and the recent-file list; these need a display and print `skipped`
+(exit 0) when one is not available.
 
 `lint` needs `clang-format` and/or `clang-tidy`; whichever is missing is
 skipped rather than failing the build.
@@ -95,11 +107,12 @@ containers) and attaches them all to a GitHub Release.
 CommonMark block and inline parsing and the AST satisfy the vendored spec
 suites (652/652 CommonMark, 677/677 GFM). Implemented: headings, paragraphs,
 lists (including nesting), blockquotes, code, links and images, emphasis, GFM
-tables (aligned by glyph width), strikethrough, task lists, autolinks, the GFM
-raw-HTML grammar and its disallowed-tag filter, image rendering, file open,
-search, zoom, keyboard shortcuts, live reload, and a persistent recent-files
-list. Not implemented: Markdown Extra (the `MD_FEATURE_EXTRA_*` flags exist but
-the parser ignores them). Release history is in [CHANGELOG.md](CHANGELOG.md);
+tables, strikethrough, task lists, autolinks, the GFM raw-HTML grammar and its
+disallowed-tag filter, Markdown Extra tables, definition lists, footnotes,
+abbreviations and special attributes, local Graphviz and Pikchr diagram
+fences, adaptive table and image rendering, file open, search, zoom, keyboard
+shortcuts, live reload, and a persistent recent-files list. Release history is
+in [CHANGELOG.md](CHANGELOG.md);
 details are in [docs/roadmap.md](docs/roadmap.md) and
 [docs/design-notes.md](docs/design-notes.md).
 

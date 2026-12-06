@@ -59,12 +59,12 @@ Flavors:
 
 ## Milestone 5 — Markdown Extra extensions
 
-- [ ] Tables with Extra's looser syntax (reuse GFM table node)
-- [ ] Definition lists
-- [ ] Footnotes
-- [ ] Abbreviations
-- [ ] Attribute IDs / classes (`{:#id}`)
-- [ ] Table-driven Extra tests (no official suite; write from the docs)
+- [x] Tables (reuses the GFM table node)
+- [x] Definition lists
+- [x] Footnotes
+- [x] Abbreviations
+- [x] Attribute IDs / classes (`{:#id}`)
+- [x] Table-driven Extra tests (no official suite; written from the docs)
 
 ## Milestone 6 — Rendering
 
@@ -74,6 +74,13 @@ Flavors:
       …) rather than markup strings, so user content never needs escaping
 - [x] Syntax-aware styling for code blocks
 - [x] Zoom styling via a `GtkCssProvider`
+- [x] Reserve monospace for code spans and code blocks only
+- [x] Replace the monospace table block with an adaptive, wrapping table widget
+- [x] Render literal raw HTML proportionally instead of as a monospace block
+- [x] Scale images and diagrams with the window instead of once at load time
+- [x] Render `dot`/Graphviz fenced blocks locally through `libgvc`
+- [x] Render `pikchr` fenced blocks through the vendored C library
+- [ ] Add a lightweight local Mermaid backend without a browser or service
 - [ ] CSS theme file in `data/`
 
 ## Milestone 7 — UX

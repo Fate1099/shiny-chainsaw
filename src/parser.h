@@ -11,16 +11,17 @@ G_BEGIN_DECLS
 
 typedef enum
 {
-    MD_FEATURE_GFM_TABLES = 1 << 0,
-    MD_FEATURE_GFM_STRIKETHROUGH = 1 << 1,
-    MD_FEATURE_GFM_TASKLISTS = 1 << 2,
-    MD_FEATURE_GFM_AUTOLINKS = 1 << 3,
-    MD_FEATURE_GFM_RAW_HTML = 1 << 4,
-    /* Declared for the Markdown Extra milestone (docs/roadmap.md); the parser
-     * currently ignores these flags. */
-    MD_FEATURE_EXTRA_DEFINITION_LISTS = 1 << 5,
-    MD_FEATURE_EXTRA_FOOTNOTES = 1 << 6,
-    MD_FEATURE_EXTRA_ABBREVIATIONS = 1 << 7,
+    MD_FEATURE_GFM_TABLES = 1u << 0,
+    MD_FEATURE_GFM_STRIKETHROUGH = 1u << 1,
+    MD_FEATURE_GFM_TASKLISTS = 1u << 2,
+    MD_FEATURE_GFM_AUTOLINKS = 1u << 3,
+    MD_FEATURE_GFM_RAW_HTML = 1u << 4,
+    /* Markdown Extra extensions. */
+    MD_FEATURE_EXTRA_TABLES = 1u << 5,
+    MD_FEATURE_EXTRA_DEFINITION_LISTS = 1u << 6,
+    MD_FEATURE_EXTRA_FOOTNOTES = 1u << 7,
+    MD_FEATURE_EXTRA_ABBREVIATIONS = 1u << 8,
+    MD_FEATURE_EXTRA_ATTRIBUTES = 1u << 9,
 } MdFeature;
 
 typedef struct
@@ -47,6 +48,11 @@ typedef enum
     MD_NODE_TABLE,
     MD_NODE_TABLE_ROW,
     MD_NODE_TABLE_CELL,
+    MD_NODE_DEFINITION_LIST,
+    MD_NODE_DEFINITION_TERM,
+    MD_NODE_DEFINITION,
+    MD_NODE_FOOTNOTE_SECTION,
+    MD_NODE_FOOTNOTE_DEF,
     /* inline-level */
     MD_NODE_TEXT,
     MD_NODE_EMPHASIS,
@@ -57,6 +63,8 @@ typedef enum
     MD_NODE_IMAGE,
     MD_NODE_HARD_BREAK,
     MD_NODE_RAW_HTML,
+    MD_NODE_FOOTNOTE_REF,
+    MD_NODE_ABBREVIATION,
 } MdNodeKind;
 
 typedef enum
@@ -80,9 +88,10 @@ typedef struct MdNode
     GPtrArray* children; /* of MdNode*; NULL for leaves */
 
     /* literals (owned; NULL unless relevant) */
-    char* literal; /* text, code content, link/image URL */
-    char* title;   /* link/image title */
-    char* info;    /* fenced code block info string */
+    char* literal;    /* text, code content, link/image URL, footnote/abbr label */
+    char* title;      /* link/image title, abbreviation expansion */
+    char* info;       /* fenced code block info string */
+    char* attributes; /* Markdown Extra rendered HTML attributes, with leading space */
 
     /* attributes by kind */
     int level; /* heading 1..6 */
@@ -95,6 +104,9 @@ typedef struct MdNode
     gboolean task;              /* list item: GFM task list item */
     gboolean task_checked;      /* list item: task checkbox is checked */
     gboolean raw_html_filtered; /* raw HTML that GFM escapes only partially */
+    int footnote_number;        /* footnote reference: 1-based display number */
+    int footnote_ref_index;     /* footnote reference: 0 for the first reference */
+    int footnote_ref_count;     /* footnote definition: number of references */
 } MdNode;
 
 /* ------------------------------------------------------------------ */

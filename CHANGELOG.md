@@ -6,9 +6,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Markdown Extra support: tables, definition lists, footnotes (including
+  repeated references and footnotes defined inside footnotes), abbreviations,
+  and special `{#id .class key=value}` attributes on headings, fenced code
+  blocks, links, and images. The application enables all Extra flags.
+- Local Graphviz rendering for `dot`, `graphviz`, `neato`, `fdp`, `sfdp`,
+  `twopi`, `circo`, `osage`, and `patchwork` fenced blocks when built with
+  `libgvc`. The fenced source remains the fallback when rendering fails.
+- Local `pikchr` fenced-block rendering using the vendored, zero-dependency
+  Pikchr C source. SVG output is rasterised with librsvg when available; the
+  source remains the fallback otherwise.
+- Adaptive tables: cells are wrapping labels in an anchored grid instead of a
+  fixed-width monospace block.
+- Adaptive images and diagrams: they rescale when the text view resizes.
+- Monospace is now reserved for code spans and code blocks; literal raw HTML
+  uses proportional text.
+
+### Fixed
+
+- Opening a file while an instance is already running now presents and focuses
+  the existing window instead of leaving the desktop launch spinner behind.
+- The desktop entry points at the installed reverse-DNS icon and declares
+  `StartupWMClass`, and the app follows the GNOME dark colour scheme.
+
 ### Planned
 
-- Markdown Extra extensions (definition lists, footnotes, abbreviations)
+- Adaptive rendering: reserve monospace for code only and replace the
+  fixed-width table block with wrapping table widgets
 - A CSS theme file in `data/`
 - A Flatpak manifest for Flathub, now that the application id is a
   reverse-DNS one

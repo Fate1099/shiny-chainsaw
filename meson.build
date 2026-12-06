@@ -21,6 +21,26 @@ add_project_arguments(cc.get_supported_arguments([
 
 gtkdep = dependency('gtk+-3.0', version: '>= 3.24')
 
+# Diagram backends are optional: without them, fences fall back to code blocks.
+graphviz_deps = []
+graphviz_gvc = dependency('libgvc', required: false)
+graphviz_cgraph = dependency('libcgraph', required: false)
+if graphviz_gvc.found() and graphviz_cgraph.found()
+  graphviz_deps = [graphviz_gvc, graphviz_cgraph]
+  add_project_arguments('-DHAVE_GRAPHVIZ=1', language: 'c')
+endif
+
+pikchr_deps = [cc.find_library('m', required: false)]
+librsvg_dep = dependency('librsvg-2.0', required: false)
+if librsvg_dep.found()
+  pikchr_deps += [librsvg_dep]
+  add_project_arguments('-DHAVE_PIKCHR=1', language: 'c')
+endif
+
+# Vendored generated C89 source; keep it out of the project warning set.
+pikchr_lib = static_library('pikchr', 'src/pikchr.c', c_args: ['-w'],
+  include_directories: include_directories('src'))
+
 # Lint target (formatting + static analysis). Requires clang-format and/or
 # clang-tidy to be installed; skips whichever tool is missing.
 run_target('lint',

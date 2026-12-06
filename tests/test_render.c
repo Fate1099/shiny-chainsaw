@@ -26,6 +26,22 @@ static gboolean has_text(GtkTextBuffer* buffer, const gchar* needle)
     return found;
 }
 
+static gboolean widget_has_label_text(GtkWidget* widget, const gchar* needle)
+{
+    if (GTK_IS_LABEL(widget))
+        return strstr(gtk_label_get_text(GTK_LABEL(widget)), needle) != NULL;
+    if (GTK_IS_CONTAINER(widget))
+    {
+        GList* children = gtk_container_get_children(GTK_CONTAINER(widget));
+        gboolean found = FALSE;
+        for (GList* l = children; l != NULL && !found; l = l->next)
+            found = widget_has_label_text(GTK_WIDGET(l->data), needle);
+        g_list_free(children);
+        return found;
+    }
+    return FALSE;
+}
+
 static gboolean tag_at(GtkTextBuffer* buffer, const gchar* tag_name, gint offset)
 {
     GtkTextTag* tag = gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(buffer), tag_name);
@@ -55,6 +71,11 @@ static MdNode* parse_gfm(const gchar* markdown)
     md_options_set(&opts, MD_FEATURE_GFM_TASKLISTS, TRUE);
     md_options_set(&opts, MD_FEATURE_GFM_AUTOLINKS, TRUE);
     md_options_set(&opts, MD_FEATURE_GFM_RAW_HTML, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_TABLES, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_DEFINITION_LISTS, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_FOOTNOTES, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_ABBREVIATIONS, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_ATTRIBUTES, TRUE);
     return md_parse(markdown, &opts, NULL);
 }
 
@@ -96,10 +117,11 @@ int main(void)
 
     g_assert(has_text(buffer, "gone"));
     g_assert(has_text(buffer, "https://example.com"));
-    g_assert(has_text(buffer, "| a |"));
-    g_assert(has_text(buffer, "|---|---|"));
-    g_assert(has_text(buffer, "| 1 |"));
-    g_assert(has_text(buffer, "  2|"));
+    g_assert(!has_text(buffer, "| a |"));
+    g_assert(widget_has_label_text(GTK_WIDGET(view), "a"));
+    g_assert(widget_has_label_text(GTK_WIDGET(view), "b"));
+    g_assert(widget_has_label_text(GTK_WIDGET(view), "1"));
+    g_assert(widget_has_label_text(GTK_WIDGET(view), "2"));
     g_assert(has_text(buffer, "☑ done"));
     g_assert(has_text(buffer, "☐ open"));
     g_assert(has_text(buffer, "fenced"));
@@ -109,6 +131,35 @@ int main(void)
     gchar* text = buffer_text(buffer);
     g_assert(g_str_has_suffix(text, "quoted"));
     g_free(text);
+
+    /* Markdown Extra nodes must reach the buffer too. */
+    MdNode* extra = parse_gfm("Term\n: definition\n\nText[^n]\n\n[^n]: note\n\n"
+                              "HTML\n\n*[HTML]: Hyper Text Markup Language\n\n"
+                              "## Heading {#id}\n");
+    md_render_to_buffer(extra, &render);
+    g_assert(has_text(buffer, "definition"));
+    g_assert(has_text(buffer, "[1]"));
+    g_assert(has_text(buffer, "note"));
+    g_assert(has_text(buffer, "HTML"));
+    g_assert(!has_text(buffer, "*[HTML]:"));
+    md_node_free(extra);
+
+#ifdef HAVE_GRAPHVIZ
+    /* Graphviz fences become anchored images; their source is not buffer text. */
+    MdNode* graph = parse_gfm("```dot\ndigraph { a -> b; }\n```");
+    md_render_to_buffer(graph, &render);
+    g_assert(!has_text(buffer, "digraph"));
+    g_assert(!has_text(buffer, "a -> b"));
+    md_node_free(graph);
+#endif
+
+#ifdef HAVE_PIKCHR
+    MdNode* pikchr_doc = parse_gfm("```pikchr\nbox \"A\"\narrow\nbox \"B\"\n```");
+    md_render_to_buffer(pikchr_doc, &render);
+    g_assert(!has_text(buffer, "box \"A\""));
+    g_assert(!has_text(buffer, "arrow"));
+    md_node_free(pikchr_doc);
+#endif
 
     /* Re-rendering must not duplicate tags or leave stale content. */
     MdNode* second = parse_gfm("only **one** line");

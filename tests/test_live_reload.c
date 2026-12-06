@@ -114,6 +114,14 @@ int main(void)
     g_free(recent_contents);
     g_free(recent_file);
 
+    /* A second launch is handed to the existing instance through the open
+     * signal; it must replace the buffer, not leave the old document. */
+    g_file_set_contents(other, "# Handoff\n", -1, NULL);
+    GFile* handoff = g_file_new_for_path(other);
+    g_application_open(G_APPLICATION(app), &handoff, 1, "");
+    g_object_unref(handoff);
+    assert(buffer_contains(buffer, "Handoff"));
+
     g_object_unref(app);
     g_remove(path);
     g_remove(other);

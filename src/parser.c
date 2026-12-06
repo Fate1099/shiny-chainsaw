@@ -50,6 +50,7 @@ void md_node_free(MdNode* node)
     g_free(node->literal);
     g_free(node->title);
     g_free(node->info);
+    g_free(node->attributes);
     g_free(node);
 }
 
@@ -420,10 +421,206 @@ static gboolean is_ascii_punctuation(char c)
 }
 
 /* ------------------------------------------------------------------ */
+/* Markdown Extra state                                                */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+    GHashTable* footnotes;           /* label -> MdNode* definition */
+    GPtrArray* footnote_order;       /* label strings in first-reference order */
+    GHashTable* footnote_numbers;    /* label -> 1-based number + 1 */
+    GHashTable* footnote_ref_counts; /* label -> number of references */
+    guint next_footnote_number;
+    GHashTable* abbreviations; /* abbreviation -> expansion (may be empty) */
+} MdExtra;
+
+static gchar* html_escape(const char* s, ssize_t len);
+static gchar* parse_attribute_block(const char* s, const char** end);
+static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, size_t n,
+                         size_t indent, const MdOptions* options, GHashTable* refs, MdExtra* extra,
+                         gboolean* blank_sep);
+static void resolve_inlines(MdNode* node, const MdOptions* options, GHashTable* refs,
+                            MdExtra* extra);
+
+/* ------------------------------------------------------------------ */
 /* Inline parser                                                       */
 /* ------------------------------------------------------------------ */
 
-static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options, GHashTable* refs);
+static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options, GHashTable* refs,
+                         MdExtra* extra);
+
+static gboolean is_attribute_name(const char* s, size_t len)
+{
+    if (len == 0 || (!g_ascii_isalpha(s[0]) && s[0] != '_' && s[0] != ':'))
+        return FALSE;
+    for (size_t i = 1; i < len; i++)
+    {
+        if (!g_ascii_isalnum(s[i]) && s[i] != '_' && s[i] != '.' && s[i] != ':' && s[i] != '-')
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean is_attribute_value(const char* s, size_t len)
+{
+    if (len == 0)
+        return FALSE;
+    for (size_t i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c == '"' || c == '\'' || c == '<' || c == '>' || c == '`' || c == '=')
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* Parse a Markdown Extra attribute block: {#id .class key=value ...}.
+ * Returns an HTML attribute string with a leading space, or NULL if invalid. */
+static gchar* parse_attribute_block(const char* s, const char** end)
+{
+    if (s[0] != '{')
+        return NULL;
+    const char* close = strchr(s + 1, '}');
+    if (close == NULL || memchr(s + 1, '{', (size_t)(close - (s + 1))) != NULL)
+        return NULL;
+
+    GPtrArray* ids = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray* classes = g_ptr_array_new_with_free_func(g_free);
+    GString* other = g_string_new(NULL);
+    gboolean ok = TRUE;
+
+    const char* p = s + 1;
+    while (p < close)
+    {
+        while (p < close && (*p == ' ' || *p == '\t'))
+            p++;
+        if (p >= close)
+            break;
+        const char* token = p;
+        while (p < close && *p != ' ' && *p != '\t')
+            p++;
+        size_t len = (size_t)(p - token);
+
+        if (token[0] == '#' || token[0] == '.')
+        {
+            const char* value = token + 1;
+            size_t value_len = len - 1;
+            if (!is_attribute_value(value, value_len))
+            {
+                ok = FALSE;
+                break;
+            }
+            gchar* copied = g_strndup(value, value_len);
+            if (token[0] == '#')
+                g_ptr_array_add(ids, copied);
+            else
+                g_ptr_array_add(classes, copied);
+            continue;
+        }
+
+        const char* eq = memchr(token, '=', len);
+        if (eq == NULL)
+        {
+            ok = FALSE;
+            break;
+        }
+        size_t name_len = (size_t)(eq - token);
+        const char* value = eq + 1;
+        size_t value_len = (size_t)(token + len - value);
+        if (!is_attribute_name(token, name_len) || !is_attribute_value(value, value_len))
+        {
+            ok = FALSE;
+            break;
+        }
+        gchar* name = g_strndup(token, name_len);
+        gchar* escaped = html_escape(value, (ssize_t)value_len);
+        g_string_append_printf(other, " %s=\"%s\"", name, escaped);
+        g_free(name);
+        g_free(escaped);
+    }
+
+    GString* out = g_string_new(NULL);
+    if (ok)
+    {
+        if (ids->len > 0)
+        {
+            gchar* escaped = html_escape(g_ptr_array_index(ids, 0), -1);
+            g_string_append_printf(out, " id=\"%s\"", escaped);
+            g_free(escaped);
+        }
+        if (classes->len > 0)
+        {
+            GString* joined = g_string_new(NULL);
+            for (guint i = 0; i < classes->len; i++)
+            {
+                if (joined->len > 0)
+                    g_string_append_c(joined, ' ');
+                g_string_append(joined, g_ptr_array_index(classes, i));
+            }
+            gchar* escaped = html_escape(joined->str, -1);
+            g_string_append_printf(out, " class=\"%s\"", escaped);
+            g_free(escaped);
+            g_string_free(joined, TRUE);
+        }
+        g_string_append(out, other->str);
+    }
+    g_string_free(other, TRUE);
+    g_ptr_array_free(ids, TRUE);
+    g_ptr_array_free(classes, TRUE);
+
+    if (!ok)
+    {
+        g_string_free(out, TRUE);
+        return NULL;
+    }
+    *end = close + 1;
+    return g_string_free(out, FALSE);
+}
+
+static gchar* attribute_class_only(const char* s, size_t len)
+{
+    if (!is_attribute_value(s, len))
+        return NULL;
+    gchar* escaped = html_escape(s, (ssize_t)len);
+    gchar* out = g_strdup_printf(" class=\"%s\"", escaped);
+    g_free(escaped);
+    return out;
+}
+
+/* Remove a trailing {#id .class ...} block from *text and return the parsed
+ * attributes. Leaves *text untouched when the block is invalid. */
+static gchar* extract_trailing_attributes(gchar** text)
+{
+    gchar* s = *text;
+    size_t end = strlen(s);
+    while (end > 0 && (s[end - 1] == ' ' || s[end - 1] == '\t'))
+        end--;
+    if (end == 0 || s[end - 1] != '}')
+        return NULL;
+
+    size_t start = end - 1;
+    while (start > 0 && s[start] != '{')
+        start--;
+    if (s[start] != '{')
+        return NULL;
+    if (start > 0 && s[start - 1] != ' ' && s[start - 1] != '\t')
+        return NULL;
+
+    const char* attr_end = NULL;
+    gchar* attrs = parse_attribute_block(s + start, &attr_end);
+    if (attrs == NULL || attr_end != s + end)
+    {
+        g_free(attrs);
+        return NULL;
+    }
+
+    size_t cut = start;
+    while (cut > 0 && (s[cut - 1] == ' ' || s[cut - 1] == '\t'))
+        cut--;
+    s[cut] = '\0';
+    return attrs;
+}
+
 static gboolean is_html_space(char c)
 {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
@@ -1094,6 +1291,7 @@ typedef struct
 {
     gchar* url;
     gchar* title;
+    gchar* attributes;
 } MdLinkRef;
 
 static gchar* normalize_ref_key(const char* label, size_t len)
@@ -1123,7 +1321,56 @@ static gchar* normalize_ref_key(const char* label, size_t len)
     return key;
 }
 
-static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options, GHashTable* refs)
+static gboolean is_footnote_label_char(char c)
+{
+    return g_ascii_isalnum(c) || c == '-' || c == '_' || c == '.' || c == ':';
+}
+
+/* Match "[^label]:" at the start of a line (after optional indent). */
+static gboolean parse_footnote_definition_marker(const char* s, const char** label,
+                                                 size_t* label_len, const char** rest)
+{
+    if (s[0] != '[' || s[1] != '^')
+        return FALSE;
+    const char* p = s + 2;
+    const char* start = p;
+    while (*p != '\0' && *p != ']' && is_footnote_label_char(*p))
+        p++;
+    if (p == start || *p != ']' || p[1] != ':')
+        return FALSE;
+    *label = start;
+    *label_len = (size_t)(p - start);
+    p += 2;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    *rest = p;
+    return TRUE;
+}
+
+static guint footnote_number_for(MdExtra* extra, const char* label, int* ref_index)
+{
+    gpointer stored = g_hash_table_lookup(extra->footnote_numbers, label);
+    guint number;
+    if (stored == NULL)
+    {
+        number = ++extra->next_footnote_number;
+        g_hash_table_insert(extra->footnote_numbers, g_strdup(label), GUINT_TO_POINTER(number));
+        g_ptr_array_add(extra->footnote_order, g_strdup(label));
+    }
+    else
+    {
+        number = GPOINTER_TO_UINT(stored);
+    }
+
+    gpointer count_ptr = g_hash_table_lookup(extra->footnote_ref_counts, label);
+    guint count = count_ptr != NULL ? GPOINTER_TO_UINT(count_ptr) : 0;
+    *ref_index = (int)count;
+    g_hash_table_insert(extra->footnote_ref_counts, g_strdup(label), GUINT_TO_POINTER(count + 1));
+    return number;
+}
+
+static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options, GHashTable* refs,
+                         MdExtra* extra)
 {
     GArray* tokens = g_array_new(FALSE, FALSE, sizeof(InlineToken));
     GArray* brackets = g_array_new(FALSE, FALSE, sizeof(Bracket));
@@ -1293,6 +1540,32 @@ static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options
             continue;
         }
 
+        /* Markdown Extra footnote reference. */
+        if (c == '[' && p[1] == '^' && options != NULL && extra != NULL &&
+            md_options_has(options, MD_FEATURE_EXTRA_FOOTNOTES))
+        {
+            const char* q = p + 2;
+            while (*q != '\0' && *q != ']' && is_footnote_label_char(*q))
+                q++;
+            if (q > p + 2 && *q == ']')
+            {
+                gchar* label = g_strndup(p + 2, (size_t)(q - p - 2));
+                if (g_hash_table_contains(extra->footnotes, label))
+                {
+                    flush_text(tokens, text_start, p);
+                    MdNode* node = node_new(MD_NODE_FOOTNOTE_REF);
+                    node->literal = label;
+                    node->footnote_number =
+                        (int)footnote_number_for(extra, label, &node->footnote_ref_index);
+                    token_add(tokens, node);
+                    p = q + 1;
+                    text_start = p;
+                    continue;
+                }
+                g_free(label);
+            }
+        }
+
         /* link or image: brackets are tracked on a stack so that code spans,
          * autolinks and raw tags take precedence over link grouping, and a
          * link label never contains another link. */
@@ -1344,6 +1617,7 @@ static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options
 
             char* url = NULL;
             char* title = NULL;
+            char* ref_attributes = NULL;
             const char* target_end = NULL;
             gboolean matched = FALSE;
             gboolean found_label = FALSE;
@@ -1385,6 +1659,7 @@ static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options
                     {
                         url = g_strdup(ref->url);
                         title = g_strdup(ref->title);
+                        ref_attributes = g_strdup(ref->attributes);
                         target_end = q;
                         matched = TRUE;
                     }
@@ -1401,6 +1676,22 @@ static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options
                 MdNode* node = node_new(br.is_image ? MD_NODE_IMAGE : MD_NODE_LINK);
                 node->literal = url;
                 node->title = title;
+                node->attributes = ref_attributes;
+                ref_attributes = NULL;
+
+                if (options != NULL && md_options_has(options, MD_FEATURE_EXTRA_ATTRIBUTES) &&
+                    *target_end == '{')
+                {
+                    const char* attr_end = NULL;
+                    gchar* attrs = parse_attribute_block(target_end, &attr_end);
+                    if (attrs != NULL)
+                    {
+                        g_free(node->attributes);
+                        node->attributes = attrs;
+                        target_end = attr_end;
+                    }
+                }
+
                 node->children = g_ptr_array_new();
                 for (gsize k = 0; k < label->len; k++)
                 {
@@ -1420,7 +1711,7 @@ static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options
                 if (node->children->len == 0 && found_label)
                 {
                     gchar* shortcut = g_strndup(s + ref_start, ref_len);
-                    parse_inline(node->children, shortcut, options, refs);
+                    parse_inline(node->children, shortcut, options, refs, extra);
                     g_free(shortcut);
                 }
                 g_array_free(label, TRUE);
@@ -1556,31 +1847,28 @@ static void parse_inline(GPtrArray* out, const char* s, const MdOptions* options
     g_array_free(brackets, TRUE);
 }
 
-static void resolve_inlines(MdNode* node, const MdOptions* options, GHashTable* refs)
+static void resolve_inlines(MdNode* node, const MdOptions* options, GHashTable* refs,
+                            MdExtra* extra)
 {
     if (node->children == NULL)
         return;
     if ((node->kind == MD_NODE_PARAGRAPH || node->kind == MD_NODE_HEADING ||
-         node->kind == MD_NODE_TABLE_CELL) &&
+         node->kind == MD_NODE_TABLE_CELL || node->kind == MD_NODE_DEFINITION_TERM) &&
         node->literal != NULL)
     {
-        parse_inline(node->children, node->literal, options, refs);
+        parse_inline(node->children, node->literal, options, refs, extra);
         g_free(node->literal);
         node->literal = NULL;
     }
     for (gsize i = 0; i < node->children->len; i++)
-        resolve_inlines((MdNode*)g_ptr_array_index(node->children, i), options, refs);
+        resolve_inlines((MdNode*)g_ptr_array_index(node->children, i), options, refs, extra);
 }
 /* ------------------------------------------------------------------ */
 /* Block parser                                                        */
 /* ------------------------------------------------------------------ */
 
-static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, size_t n,
-                         size_t indent, const MdOptions* options, GHashTable* refs,
-                         gboolean* blank_sep);
-
 static void parse_blockquote(MdNode* container, char** lines, size_t start, size_t end,
-                             const MdOptions* options, GHashTable* refs)
+                             const MdOptions* options, GHashTable* refs, MdExtra* extra)
 {
     GPtrArray* stripped = g_ptr_array_new_with_free_func(g_free);
     GArray* inner_lazy = g_array_new(FALSE, FALSE, sizeof(gboolean));
@@ -1609,7 +1897,7 @@ static void parse_blockquote(MdNode* container, char** lines, size_t start, size
     MdNode* node = node_new(MD_NODE_BLOCKQUOTE);
     node->children = g_ptr_array_new();
     parse_blocks(node, (char**)stripped->pdata, (const gboolean*)inner_lazy->data, stripped->len, 0,
-                 options, refs, NULL);
+                 options, refs, extra, NULL);
     g_ptr_array_free(stripped, TRUE);
     g_array_free(inner_lazy, TRUE);
     add_child(container, node);
@@ -1679,7 +1967,8 @@ static gboolean innermost_is_paragraph(const char* s)
 }
 
 static size_t parse_list(MdNode* container, char** lines, const gboolean* lazy, size_t n,
-                         size_t start, size_t indent, const MdOptions* options, GHashTable* refs)
+                         size_t start, size_t indent, const MdOptions* options, GHashTable* refs,
+                         MdExtra* extra)
 {
     MdNode* list = node_new(MD_NODE_LIST);
     list->children = g_ptr_array_new();
@@ -1806,7 +2095,7 @@ static size_t parse_list(MdNode* container, char** lines, const gboolean* lazy, 
             {
                 gboolean item_blank_sep = FALSE;
                 parse_blocks(item, (char**)item_lines->pdata, (const gboolean*)item_lazy->data,
-                             item_lines->len, 0, options, refs, &item_blank_sep);
+                             item_lines->len, 0, options, refs, extra, &item_blank_sep);
                 if (item_blank_sep)
                     list->tight = FALSE;
                 g_ptr_array_free(item_lines, TRUE);
@@ -1869,7 +2158,7 @@ static size_t parse_list(MdNode* container, char** lines, const gboolean* lazy, 
     {
         gboolean item_blank_sep = FALSE;
         parse_blocks(item, (char**)item_lines->pdata, (const gboolean*)item_lazy->data,
-                     item_lines->len, 0, options, refs, &item_blank_sep);
+                     item_lines->len, 0, options, refs, extra, &item_blank_sep);
         if (item_blank_sep)
             list->tight = FALSE;
         g_ptr_array_free(item_lines, TRUE);
@@ -2235,6 +2524,7 @@ static void link_ref_free(gpointer p)
     MdLinkRef* ref = (MdLinkRef*)p;
     g_free(ref->url);
     g_free(ref->title);
+    g_free(ref->attributes);
     g_free(ref);
 }
 
@@ -2271,7 +2561,7 @@ static const char* strip_indent(const char* line, size_t indent)
 }
 
 static size_t try_link_ref(char** lines, size_t n, size_t i, size_t indent, GHashTable* refs,
-                           gboolean register_ref)
+                           const MdOptions* options, gboolean register_ref)
 {
     if (i >= n)
         return 0;
@@ -2440,6 +2730,18 @@ static size_t try_link_ref(char** lines, size_t n, size_t i, size_t indent, GHas
         pos = before_title;
 
     skip_spaces_at(s, &pos);
+    gchar* attributes = NULL;
+    if (options != NULL && md_options_has(options, MD_FEATURE_EXTRA_ATTRIBUTES) && s[pos] == '{')
+    {
+        const char* attr_end = NULL;
+        attributes = parse_attribute_block(s + pos, &attr_end);
+        if (attributes != NULL)
+        {
+            pos = (size_t)(attr_end - s);
+            skip_spaces_at(s, &pos);
+        }
+    }
+
     if (!at_line_end(s, pos))
     {
         if (has_title)
@@ -2448,6 +2750,7 @@ static size_t try_link_ref(char** lines, size_t n, size_t i, size_t indent, GHas
             skip_spaces_at(s, &pos);
             if (!at_line_end(s, pos))
             {
+                g_free(attributes);
                 g_free(label);
                 g_free(url);
                 g_free(title);
@@ -2456,9 +2759,12 @@ static size_t try_link_ref(char** lines, size_t n, size_t i, size_t indent, GHas
             }
             g_free(title);
             title = NULL;
+            g_free(attributes);
+            attributes = NULL;
         }
         else
         {
+            g_free(attributes);
             g_free(label);
             g_free(url);
             g_free(title);
@@ -2481,6 +2787,7 @@ static size_t try_link_ref(char** lines, size_t n, size_t i, size_t indent, GHas
             MdLinkRef* ref = g_new0(MdLinkRef, 1);
             ref->url = url;
             ref->title = title;
+            ref->attributes = attributes;
             g_hash_table_insert(refs, label, ref);
         }
         else
@@ -2488,6 +2795,7 @@ static size_t try_link_ref(char** lines, size_t n, size_t i, size_t indent, GHas
             g_free(label);
             g_free(url);
             g_free(title);
+            g_free(attributes);
         }
     }
     else
@@ -2495,13 +2803,185 @@ static size_t try_link_ref(char** lines, size_t n, size_t i, size_t indent, GHas
         g_free(label);
         g_free(url);
         g_free(title);
+        g_free(attributes);
     }
     g_string_free(buf, TRUE);
     return used_lines;
 }
 
+/* Markdown Extra definition marker: up to three spaces, ':', then whitespace. */
+static gboolean parse_definition_marker(const char* s, size_t* marker_width)
+{
+    const char* start = s;
+    size_t sp = leading_spaces(s);
+    if (sp > 3)
+        return FALSE;
+    s += sp;
+    if (*s != ':')
+        return FALSE;
+    s++;
+    if (*s != ' ' && *s != '\t')
+        return FALSE;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    *marker_width = (size_t)(s - start);
+    return TRUE;
+}
+
+/* A definition list group starts with one or more term lines, optionally
+ * followed by blank lines, then a ":" definition marker. */
+static gboolean definition_group_start(char** lines, size_t n, size_t start, size_t indent,
+                                       size_t* marker_index)
+{
+    size_t i = start;
+    size_t mw;
+    while (i < n)
+    {
+        const char* l = strip_indent(lines[i], indent);
+        if (is_blank_line(l) || parse_definition_marker(l, &mw))
+            break;
+        i++;
+    }
+    if (i == start)
+        return FALSE;
+    size_t terms_end = i;
+    while (i < n && is_blank_line(strip_indent(lines[i], indent)))
+        i++;
+    if (i >= n || !parse_definition_marker(strip_indent(lines[i], indent), &mw))
+        return FALSE;
+    if (terms_end == start)
+        return FALSE;
+    *marker_index = i;
+    return TRUE;
+}
+
+static size_t parse_definition_list(MdNode* container, char** lines, size_t n, size_t start,
+                                    size_t indent, const MdOptions* options, GHashTable* refs,
+                                    MdExtra* extra)
+{
+    MdNode* list = node_new(MD_NODE_DEFINITION_LIST);
+    list->children = g_ptr_array_new();
+    size_t i = start;
+    gboolean any = FALSE;
+
+    while (i < n)
+    {
+        while (i < n && is_blank_line(strip_indent(lines[i], indent)))
+            i++;
+        size_t marker_index = 0;
+        if (!definition_group_start(lines, n, i, indent, &marker_index))
+            break;
+
+        size_t terms_end = i;
+        while (terms_end < marker_index && !is_blank_line(strip_indent(lines[terms_end], indent)))
+            terms_end++;
+        gboolean term_blank = terms_end < marker_index;
+
+        for (size_t t = i; t < terms_end; t++)
+        {
+            const char* term_text = strip_indent(lines[t], indent);
+            MdNode* term = node_new(MD_NODE_DEFINITION_TERM);
+            term->children = g_ptr_array_new();
+            term->literal = g_strdup(term_text);
+            strip_surrounding_whitespace(term->literal);
+            add_child(list, term);
+        }
+
+        i = marker_index;
+        while (i < n)
+        {
+            size_t blank_before = 0;
+            while (i < n && is_blank_line(strip_indent(lines[i], indent)))
+            {
+                blank_before++;
+                i++;
+            }
+            if (i >= n)
+                break;
+
+            size_t marker_width = 0;
+            const char* marker_line = strip_indent(lines[i], indent);
+            if (!parse_definition_marker(marker_line, &marker_width))
+                break;
+
+            GPtrArray* def_lines = g_ptr_array_new_with_free_func(g_free);
+            g_ptr_array_add(def_lines, g_strdup(marker_line + marker_width));
+            i++;
+
+            while (i < n)
+            {
+                const char* l = strip_indent(lines[i], indent);
+                if (is_blank_line(l))
+                {
+                    g_ptr_array_add(def_lines, g_strdup(""));
+                    i++;
+                    continue;
+                }
+                size_t mw2;
+                if (parse_definition_marker(l, &mw2))
+                    break;
+                size_t lsp = leading_spaces(l);
+                if (lsp >= 4)
+                {
+                    g_ptr_array_add(def_lines, g_strdup(l + 4));
+                    i++;
+                    continue;
+                }
+                const char* previous =
+                    def_lines->len > 0 ? g_ptr_array_index(def_lines, def_lines->len - 1) : "";
+                if (is_blank_line(previous))
+                    break;
+                /* Lazy paragraph continuation. */
+                g_ptr_array_add(def_lines, g_strdup(l));
+                i++;
+            }
+
+            while (def_lines->len > 0 &&
+                   is_blank_line(g_ptr_array_index(def_lines, def_lines->len - 1)))
+            {
+                g_ptr_array_remove_index(def_lines, def_lines->len - 1);
+            }
+
+            gboolean has_blank = FALSE;
+            for (guint k = 0; k < def_lines->len; k++)
+            {
+                if (is_blank_line(g_ptr_array_index(def_lines, k)))
+                {
+                    has_blank = TRUE;
+                    break;
+                }
+            }
+
+            MdNode* def = node_new(MD_NODE_DEFINITION);
+            def->children = g_ptr_array_new();
+            def->tight = !(term_blank || blank_before > 0 || has_blank);
+            parse_blocks(def, (char**)def_lines->pdata, NULL, def_lines->len, 0, options, refs,
+                         extra, NULL);
+            g_ptr_array_free(def_lines, TRUE);
+            add_child(list, def);
+            any = TRUE;
+
+            size_t lookahead = i;
+            while (lookahead < n && is_blank_line(strip_indent(lines[lookahead], indent)))
+                lookahead++;
+            size_t mw3;
+            if (lookahead >= n ||
+                !parse_definition_marker(strip_indent(lines[lookahead], indent), &mw3))
+                break;
+        }
+    }
+
+    if (!any)
+    {
+        md_node_free(list);
+        return 0;
+    }
+    add_child(container, list);
+    return i - start;
+}
+
 static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, size_t n,
-                         size_t indent, const MdOptions* options, GHashTable* refs,
+                         size_t indent, const MdOptions* options, GHashTable* refs, MdExtra* extra,
                          gboolean* blank_sep)
 {
     size_t i = 0;
@@ -2594,26 +3074,163 @@ static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, 
                 append_dest_text(info_buf, info, &k);
             gchar* info_trim = g_string_free(info_buf, FALSE);
             g_strstrip(info_trim);
-            /* cmark uses only the first word of the info string as the class */
-            for (gsize word = 0; info_trim[word] != '\0'; word++)
+
+            gboolean extra_attributes =
+                options != NULL && md_options_has(options, MD_FEATURE_EXTRA_ATTRIBUTES);
+            if (extra_attributes)
             {
-                if (info_trim[word] == ' ' || info_trim[word] == '\t')
+                const char* p = info_trim;
+                while (*p == ' ' || *p == '\t')
+                    p++;
+                if (*p == '{')
                 {
-                    info_trim[word] = '\0';
-                    break;
+                    const char* attr_end = NULL;
+                    gchar* attrs = parse_attribute_block(p, &attr_end);
+                    if (attrs != NULL)
+                    {
+                        const char* rest = attr_end;
+                        while (*rest == ' ' || *rest == '\t')
+                            rest++;
+                        if (*rest == '\0')
+                        {
+                            node->attributes = attrs;
+                            g_free(info_trim);
+                            info_trim = NULL;
+                        }
+                        else
+                        {
+                            g_free(attrs);
+                        }
+                    }
+                }
+                else if (*p != '\0')
+                {
+                    const char* word = p;
+                    while (*p != '\0' && *p != ' ' && *p != '\t')
+                        p++;
+                    const char* value = word;
+                    size_t value_len = (size_t)(p - word);
+                    if (value_len > 0 && value[0] == '.')
+                    {
+                        value++;
+                        value_len--;
+                    }
+                    if (value_len > 0)
+                    {
+                        node->attributes = attribute_class_only(value, value_len);
+                        if (node->attributes != NULL)
+                        {
+                            /* Keep the language too: the GTK renderer uses it
+                             * to choose a diagram engine. */
+                            node->info = g_strndup(value, value_len);
+                            g_free(info_trim);
+                            info_trim = NULL;
+                        }
+                    }
                 }
             }
-            if (info_trim[0] != '\0')
-                node->info = info_trim;
-            else
-                g_free(info_trim);
+
+            if (info_trim != NULL)
+            {
+                /* cmark uses only the first word of the info string as the class */
+                for (gsize word = 0; info_trim[word] != '\0'; word++)
+                {
+                    if (info_trim[word] == ' ' || info_trim[word] == '\t')
+                    {
+                        info_trim[word] = '\0';
+                        break;
+                    }
+                }
+                if (info_trim[0] != '\0')
+                    node->info = info_trim;
+                else
+                    g_free(info_trim);
+            }
 
             add_child(container, node);
             continue;
         }
 
+        /* Markdown Extra footnote definitions are collected, not rendered. */
+        if (options != NULL && extra != NULL && md_options_has(options, MD_FEATURE_EXTRA_FOOTNOTES))
+        {
+            const char* marker = content + sp;
+            const char* label = NULL;
+            size_t label_len = 0;
+            const char* rest = NULL;
+            if (parse_footnote_definition_marker(marker, &label, &label_len, &rest))
+            {
+                GPtrArray* def_lines = g_ptr_array_new_with_free_func(g_free);
+                g_ptr_array_add(def_lines, g_strdup(rest));
+                size_t base = indent + sp;
+                size_t j = i + 1;
+                while (j < n)
+                {
+                    const char* l = lines[j];
+                    if (is_blank_line(l))
+                    {
+                        g_ptr_array_add(def_lines, g_strdup(""));
+                        j++;
+                        continue;
+                    }
+                    size_t lsp = leading_spaces(l);
+                    if (lsp < base + 4)
+                        break;
+                    g_ptr_array_add(def_lines, g_strdup(l + base + 4));
+                    j++;
+                }
+                while (def_lines->len > 0 &&
+                       is_blank_line(g_ptr_array_index(def_lines, def_lines->len - 1)))
+                {
+                    g_ptr_array_remove_index(def_lines, def_lines->len - 1);
+                }
+
+                gchar* key = g_strndup(label, label_len);
+                if (!g_hash_table_contains(extra->footnotes, key))
+                {
+                    MdNode* def = node_new(MD_NODE_FOOTNOTE_DEF);
+                    def->children = g_ptr_array_new();
+                    parse_blocks(def, (char**)def_lines->pdata, NULL, def_lines->len, 0, options,
+                                 refs, extra, NULL);
+                    g_hash_table_insert(extra->footnotes, key, def);
+                }
+                else
+                {
+                    g_free(key);
+                }
+                g_ptr_array_free(def_lines, TRUE);
+                i = j;
+                continue;
+            }
+        }
+
+        /* Markdown Extra abbreviation definitions are collected, not rendered. */
+        if (options != NULL && extra != NULL &&
+            md_options_has(options, MD_FEATURE_EXTRA_ABBREVIATIONS))
+        {
+            const char* marker = content + sp;
+            if (marker[0] == '*' && marker[1] == '[')
+            {
+                const char* close = strchr(marker + 2, ']');
+                if (close != NULL && close[1] == ':')
+                {
+                    gchar* word = g_strndup(marker + 2, (size_t)(close - marker - 2));
+                    gchar* description = g_strdup(close + 2);
+                    g_strstrip(description);
+                    if (word[0] != '\0')
+                    {
+                        g_hash_table_replace(extra->abbreviations, word, description);
+                        i++;
+                        continue;
+                    }
+                    g_free(word);
+                    g_free(description);
+                }
+            }
+        }
+
         /* link reference definitions are consumed, not rendered */
-        size_t ref_lines = try_link_ref(lines, n, i, indent + sp, refs, TRUE);
+        size_t ref_lines = try_link_ref(lines, n, i, indent + sp, refs, options, TRUE);
         if (ref_lines > 0)
         {
             i += ref_lines;
@@ -2662,7 +3279,12 @@ static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, 
             node->children = g_ptr_array_new();
             node->literal = g_strdup(text);
             strip_surrounding_whitespace(node->literal);
+            if (options != NULL && md_options_has(options, MD_FEATURE_EXTRA_ATTRIBUTES))
+                node->attributes = extract_trailing_attributes(&node->literal);
             strip_atx_closing(node->literal);
+            if (options != NULL && md_options_has(options, MD_FEATURE_EXTRA_ATTRIBUTES) &&
+                node->attributes == NULL)
+                node->attributes = extract_trailing_attributes(&node->literal);
             add_child(container, node);
             i++;
             continue;
@@ -2698,13 +3320,32 @@ static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, 
                 else
                     break;
             }
-            parse_blockquote(container, lines, bq_start, i, options, refs);
+            parse_blockquote(container, lines, bq_start, i, options, refs, extra);
             continue;
         }
 
+        /* Markdown Extra definition list (feature-gated). */
+        if (options != NULL && extra != NULL &&
+            md_options_has(options, MD_FEATURE_EXTRA_DEFINITION_LISTS))
+        {
+            size_t marker_index = 0;
+            if (definition_group_start(lines, n, i, indent, &marker_index))
+            {
+                size_t used =
+                    parse_definition_list(container, lines, n, i, indent, options, refs, extra);
+                if (used > 0)
+                {
+                    i += used;
+                    continue;
+                }
+            }
+        }
+
         /* GFM table (feature-gated): header row followed by a delimiter row */
-        if (options != NULL && md_options_has(options, MD_FEATURE_GFM_TABLES) && i + 1 < n &&
-            strchr(content, '|') != NULL)
+        if (options != NULL &&
+            (md_options_has(options, MD_FEATURE_GFM_TABLES) ||
+             md_options_has(options, MD_FEATURE_EXTRA_TABLES)) &&
+            i + 1 < n && strchr(content, '|') != NULL)
         {
             GPtrArray* header_cells = g_ptr_array_new_with_free_func(g_free);
             MdAlign* aligns = NULL;
@@ -2769,7 +3410,7 @@ static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, 
         char mk;
         if (parse_list_marker(content, &mw, &ltype, &lnum, &mk, FALSE))
         {
-            size_t used = parse_list(container, lines, lazy, n, i, indent, options, refs);
+            size_t used = parse_list(container, lines, lazy, n, i, indent, options, refs, extra);
             i += used;
             continue;
         }
@@ -2797,6 +3438,8 @@ static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, 
                 block->children = g_ptr_array_new();
                 block->literal = g_strdup(text_buf->str);
                 strip_surrounding_whitespace(block->literal);
+                if (options != NULL && md_options_has(options, MD_FEATURE_EXTRA_ATTRIBUTES))
+                    block->attributes = extract_trailing_attributes(&block->literal);
                 i++;
                 break;
             }
@@ -2834,6 +3477,152 @@ static void parse_blocks(MdNode* container, char** lines, const gboolean* lazy, 
 }
 
 /* ------------------------------------------------------------------ */
+/* Markdown Extra post-processing                                      */
+/* ------------------------------------------------------------------ */
+
+static gboolean is_word_char(gunichar c)
+{
+    return c != 0 && (g_unichar_isalnum(c) || c == '_');
+}
+
+static gint abbreviation_length_cmp(gconstpointer a, gconstpointer b)
+{
+    const gchar* sa = *(const gchar* const*)a;
+    const gchar* sb = *(const gchar* const*)b;
+    size_t la = strlen(sa);
+    size_t lb = strlen(sb);
+    if (la != lb)
+        return la > lb ? -1 : 1;
+    return strcmp(sa, sb);
+}
+
+static void expand_text_abbreviation(MdNode* text_node, GPtrArray* keys, GHashTable* abbreviations,
+                                     GPtrArray* out)
+{
+    const char* text = text_node->literal;
+    size_t pos = 0;
+    size_t last = 0;
+    gboolean changed = FALSE;
+
+    while (text[pos] != '\0')
+    {
+        const gchar* matched = NULL;
+        size_t matched_len = 0;
+        for (guint k = 0; k < keys->len; k++)
+        {
+            const gchar* key = g_ptr_array_index(keys, k);
+            size_t len = strlen(key);
+            if (strncmp(text + pos, key, len) != 0)
+                continue;
+            if (pos > 0 && is_word_char(char_before(text, pos)))
+                continue;
+            if (is_word_char(utf8_char_at(text + pos + len)))
+                continue;
+            matched = key;
+            matched_len = len;
+            break;
+        }
+
+        if (matched == NULL)
+        {
+            pos++;
+            continue;
+        }
+
+        changed = TRUE;
+        if (pos > last)
+        {
+            MdNode* plain = node_new(MD_NODE_TEXT);
+            plain->literal = g_strndup(text + last, pos - last);
+            g_ptr_array_add(out, plain);
+        }
+        MdNode* abbr = node_new(MD_NODE_ABBREVIATION);
+        abbr->literal = g_strdup(matched);
+        const gchar* title = g_hash_table_lookup(abbreviations, matched);
+        abbr->title = g_strdup(title != NULL ? title : "");
+        g_ptr_array_add(out, abbr);
+        pos += matched_len;
+        last = pos;
+    }
+
+    if (!changed)
+    {
+        g_ptr_array_add(out, text_node);
+        return;
+    }
+    if (last < pos)
+    {
+        MdNode* plain = node_new(MD_NODE_TEXT);
+        plain->literal = g_strndup(text + last, pos - last);
+        g_ptr_array_add(out, plain);
+    }
+    md_node_free(text_node);
+}
+
+static void expand_abbreviations(MdNode* node, GPtrArray* keys, GHashTable* abbreviations)
+{
+    if (node->children == NULL)
+        return;
+    GPtrArray* out = g_ptr_array_new();
+    for (guint i = 0; i < node->children->len; i++)
+    {
+        MdNode* child = g_ptr_array_index(node->children, i);
+        if (child->kind == MD_NODE_TEXT && child->literal != NULL && keys->len > 0)
+            expand_text_abbreviation(child, keys, abbreviations, out);
+        else
+        {
+            expand_abbreviations(child, keys, abbreviations);
+            g_ptr_array_add(out, child);
+        }
+    }
+    g_ptr_array_free(node->children, TRUE);
+    node->children = out;
+    for (guint i = 0; i < out->len; i++)
+        ((MdNode*)g_ptr_array_index(out, i))->parent = node;
+}
+
+static void append_footnote_backrefs(GString* out, const MdNode* def)
+{
+    int count = def->footnote_ref_count > 0 ? def->footnote_ref_count : 1;
+    for (int i = 0; i < count; i++)
+    {
+        gchar* id = (i == 0) ? g_strdup_printf("fnref:%s", def->literal)
+                             : g_strdup_printf("fnref%d:%s", i + 1, def->literal);
+        g_string_append_printf(out,
+                               " <a href=\"#%s\" class=\"footnote-backref\" role=\"doc-backlink\">"
+                               "\xE2\x86\xA9\xEF\xB8\x8E</a>",
+                               id);
+        g_free(id);
+    }
+}
+
+static void build_footnote_section(MdNode* doc, MdExtra* extra)
+{
+    if (extra == NULL || extra->footnote_order->len == 0)
+        return;
+    MdNode* section = node_new(MD_NODE_FOOTNOTE_SECTION);
+    section->children = g_ptr_array_new();
+    for (guint i = 0; i < extra->footnote_order->len; i++)
+    {
+        const gchar* label = g_ptr_array_index(extra->footnote_order, i);
+        MdNode* def = g_hash_table_lookup(extra->footnotes, label);
+        if (def == NULL)
+            continue;
+        gpointer stolen_key = NULL;
+        g_hash_table_steal_extended(extra->footnotes, label, &stolen_key, NULL);
+        g_free(stolen_key);
+        def->literal = g_strdup(label);
+        gpointer count = g_hash_table_lookup(extra->footnote_ref_counts, label);
+        def->footnote_ref_count = count != NULL ? (int)GPOINTER_TO_UINT(count) : 0;
+        add_child(section, def);
+    }
+    if (section->children->len > 0)
+        add_child(doc, section);
+    else
+        md_node_free(section);
+}
+
+/* ------------------------------------------------------------------ */
 /* HTML renderer                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -2861,7 +3650,8 @@ static gchar* escape_href(const char* s)
 
 static void collect_plain_text(const MdNode* node, GString* out)
 {
-    if (node->kind == MD_NODE_TEXT || node->kind == MD_NODE_CODE_SPAN)
+    if (node->kind == MD_NODE_TEXT || node->kind == MD_NODE_CODE_SPAN ||
+        node->kind == MD_NODE_ABBREVIATION)
     {
         if (node->literal != NULL)
             g_string_append(out, node->literal);
@@ -2926,7 +3716,8 @@ static void render_html(const MdNode* node, GString* out)
         break;
 
     case MD_NODE_HEADING:
-        g_string_append_printf(out, "<h%d>", node->level);
+        g_string_append_printf(out, "<h%d%s>", node->level,
+                               node->attributes != NULL ? node->attributes : "");
         render_inline_children(node, out);
         g_string_append_printf(out, "</h%d>\n", node->level);
         break;
@@ -2993,7 +3784,11 @@ static void render_html(const MdNode* node, GString* out)
     case MD_NODE_CODE_BLOCK:
     {
         gchar* escaped = html_escape(node->literal, -1);
-        if (node->info != NULL)
+        if (node->attributes != NULL)
+        {
+            g_string_append_printf(out, "<pre><code%s>", node->attributes);
+        }
+        else if (node->info != NULL)
         {
             gchar* esc_info = html_escape(node->info, -1);
             g_string_append_printf(out, "<pre><code class=\"language-%s\">", esc_info);
@@ -3065,6 +3860,82 @@ static void render_html(const MdNode* node, GString* out)
         g_string_append(out, "</tr>\n");
         break;
 
+    case MD_NODE_DEFINITION_LIST:
+        g_string_append(out, "<dl>\n");
+        for (guint i = 0; i < node->children->len; i++)
+            render_html(g_ptr_array_index(node->children, i), out);
+        g_string_append(out, "</dl>\n");
+        break;
+
+    case MD_NODE_DEFINITION_TERM:
+        g_string_append(out, "<dt>");
+        render_inline_children(node, out);
+        g_string_append(out, "</dt>\n");
+        break;
+
+    case MD_NODE_DEFINITION:
+        g_string_append(out, "<dd>");
+        if (node->tight)
+        {
+            for (guint i = 0; i < node->children->len; i++)
+            {
+                const MdNode* child = g_ptr_array_index(node->children, i);
+                if (child->kind == MD_NODE_PARAGRAPH)
+                    render_inline_children(child, out);
+                else
+                    render_html(child, out);
+            }
+        }
+        else
+        {
+            g_string_append_c(out, '\n');
+            for (guint i = 0; i < node->children->len; i++)
+                render_html(g_ptr_array_index(node->children, i), out);
+        }
+        g_string_append(out, "</dd>\n");
+        break;
+
+    case MD_NODE_FOOTNOTE_SECTION:
+        g_string_append(out, "<div class=\"footnotes\" role=\"doc-endnotes\">\n");
+        g_string_append(out, "<hr />\n<ol>\n");
+        for (guint i = 0; i < node->children->len; i++)
+            render_html(g_ptr_array_index(node->children, i), out);
+        g_string_append(out, "</ol>\n</div>\n");
+        break;
+
+    case MD_NODE_FOOTNOTE_DEF:
+    {
+        g_string_append_printf(out, "<li id=\"fn:%s\" role=\"doc-endnote\">\n", node->literal);
+        if (node->children->len == 0)
+        {
+            g_string_append(out, "<p>");
+            append_footnote_backrefs(out, node);
+            g_string_append(out, "</p>\n");
+        }
+        else
+        {
+            for (guint i = 0; i + 1 < node->children->len; i++)
+                render_html(g_ptr_array_index(node->children, i), out);
+            const MdNode* last = g_ptr_array_index(node->children, node->children->len - 1);
+            if (last->kind == MD_NODE_PARAGRAPH)
+            {
+                g_string_append(out, "<p>");
+                render_inline_children(last, out);
+                append_footnote_backrefs(out, node);
+                g_string_append(out, "</p>\n");
+            }
+            else
+            {
+                render_html(last, out);
+                g_string_append(out, "<p>");
+                append_footnote_backrefs(out, node);
+                g_string_append(out, "</p>\n");
+            }
+        }
+        g_string_append(out, "</li>\n");
+        break;
+    }
+
     default:
         break;
     }
@@ -3111,17 +3982,17 @@ static void render_inline_children(const MdNode* node, GString* out)
         case MD_NODE_LINK:
         {
             gchar* url = escape_href(child->literal);
+            g_string_append_printf(out, "<a href=\"%s\"", url);
+            g_free(url);
             if (child->title != NULL)
             {
                 gchar* title = html_escape(child->title, -1);
-                g_string_append_printf(out, "<a href=\"%s\" title=\"%s\">", url, title);
+                g_string_append_printf(out, " title=\"%s\"", title);
                 g_free(title);
             }
-            else
-            {
-                g_string_append_printf(out, "<a href=\"%s\">", url);
-            }
-            g_free(url);
+            if (child->attributes != NULL)
+                g_string_append(out, child->attributes);
+            g_string_append(out, ">");
             render_inline_children(child, out);
             g_string_append(out, "</a>");
             break;
@@ -3151,7 +4022,38 @@ static void render_inline_children(const MdNode* node, GString* out)
                 g_string_append_printf(out, " title=\"%s\"", title);
                 g_free(title);
             }
+            if (child->attributes != NULL)
+                g_string_append(out, child->attributes);
             g_string_append(out, " />");
+            break;
+        }
+        case MD_NODE_FOOTNOTE_REF:
+        {
+            gchar* id =
+                child->footnote_ref_index == 0
+                    ? g_strdup_printf("fnref:%s", child->literal)
+                    : g_strdup_printf("fnref%d:%s", child->footnote_ref_index + 1, child->literal);
+            g_string_append_printf(out,
+                                   "<sup id=\"%s\"><a href=\"#fn:%s\" class=\"footnote-ref\" "
+                                   "role=\"doc-noteref\">%d</a></sup>",
+                                   id, child->literal, child->footnote_number);
+            g_free(id);
+            break;
+        }
+        case MD_NODE_ABBREVIATION:
+        {
+            gchar* text = html_escape(child->literal, -1);
+            if (child->title != NULL && child->title[0] != '\0')
+            {
+                gchar* title = html_escape(child->title, -1);
+                g_string_append_printf(out, "<abbr title=\"%s\">%s</abbr>", title, text);
+                g_free(title);
+            }
+            else
+            {
+                g_string_append_printf(out, "<abbr>%s</abbr>", text);
+            }
+            g_free(text);
             break;
         }
         default:
@@ -3221,8 +4123,47 @@ MdNode* md_parse(const gchar* markdown, const MdOptions* options, GError** error
     }
     expand_indent_tabs(lines, n);
     GHashTable* refs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, link_ref_free);
-    parse_blocks(doc, lines, NULL, n, 0, options, refs, NULL);
-    resolve_inlines(doc, options, refs);
+    MdExtra extra;
+    memset(&extra, 0, sizeof(extra));
+    extra.footnotes =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)md_node_free);
+    extra.footnote_order = g_ptr_array_new_with_free_func(g_free);
+    extra.footnote_numbers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    extra.footnote_ref_counts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    extra.abbreviations = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+
+    parse_blocks(doc, lines, NULL, n, 0, options, refs, &extra, NULL);
+    resolve_inlines(doc, options, refs, &extra);
+
+    /* Resolve footnote definitions in reference order; this can append more
+     * footnotes when a definition references another one. */
+    for (guint i = 0; i < extra.footnote_order->len; i++)
+    {
+        const gchar* label = g_ptr_array_index(extra.footnote_order, i);
+        MdNode* def = g_hash_table_lookup(extra.footnotes, label);
+        if (def != NULL)
+            resolve_inlines(def, options, refs, &extra);
+    }
+    build_footnote_section(doc, &extra);
+
+    if (extra.abbreviations != NULL && g_hash_table_size(extra.abbreviations) > 0)
+    {
+        GPtrArray* keys = g_ptr_array_new_with_free_func(g_free);
+        GHashTableIter iter;
+        gpointer key;
+        g_hash_table_iter_init(&iter, extra.abbreviations);
+        while (g_hash_table_iter_next(&iter, &key, NULL))
+            g_ptr_array_add(keys, g_strdup(key));
+        g_ptr_array_sort(keys, abbreviation_length_cmp);
+        expand_abbreviations(doc, keys, extra.abbreviations);
+        g_ptr_array_free(keys, TRUE);
+    }
+
+    g_hash_table_destroy(extra.abbreviations);
+    g_hash_table_destroy(extra.footnote_ref_counts);
+    g_hash_table_destroy(extra.footnote_numbers);
+    g_ptr_array_free(extra.footnote_order, TRUE);
+    g_hash_table_destroy(extra.footnotes);
     g_hash_table_destroy(refs);
     g_strfreev(lines);
 

@@ -19,8 +19,10 @@ ninja -C build
 
 - Re-run `meson setup --reconfigure build` after adding or removing sources;
   Meson does not pick up new files otherwise.
-- Dependencies beyond GTK3: `libsoup-3.0` (remote image loading) — see
-  `src/meson.build`.
+- Dependencies beyond GTK3: `libsoup-3.0` (remote image loading), optional
+  `libgvc`/`libcgraph` (Graphviz diagrams), and optional `librsvg-2.0` (Pikchr
+  SVG rasterisation) — see `src/meson.build`. Without a backend, diagram
+  fences render as code blocks.
 
 ## Testing
 
@@ -30,9 +32,9 @@ xvfb-run -a meson test -C build --print-errorlogs # CI form; display suites run
 meson test -C build test_parser                  # single test/suite
 ```
 
-- Suites: `unit` (`test_parser`, `test_recent`), `conformance`
+- Suites: `unit` (`test_parser`, `test_extra`, `test_recent`), `conformance`
   (`commonmark-spec`, `gfm-spec`), `robustness` (`test_robustness`), `render`
-  (`render`, `live-reload`).
+  (`render`, `render-features`, `live-reload`).
 - Conformance feeds the vendored `tests/spec/` files through `md_parse` +
   `md_render_html` and diffs HTML line-accurately, so blank-line and indentation
   details count. Current result: 652/652 CommonMark and 677/677 GFM. Report
@@ -73,6 +75,8 @@ meson compile -C build lint
 - `clang-tidy` uses the ninja compile database at `-p build`, so `build/` must
   already exist (run `meson setup build` first).
 - Missing tools are skipped, not fatal.
+- `src/pikchr.c`/`pikchr.h` are vendored generated C89 and deliberately excluded
+  from clang-format/clang-tidy; do not reformat them.
 - Style is not LLVM-default: `.clang-format` sets `BreakBeforeBraces: Allman`,
   `IndentWidth: 4`, `ColumnLimit: 100`, `PointerAlignment: Left`.
 
@@ -83,12 +87,14 @@ meson compile -C build lint
   handoff to an already-running instance).
 - `src/app.c` — `GtkApplication`
   (`io.github.Fate1099.shiny-chainsaw`, `G_APPLICATION_HANDLES_OPEN`), window,
-  read-only `GtkTextView`, sidebar, search, zoom, recent menu. It enables the
-  five GFM flags: tables, strikethrough, task lists, autolinks, and raw HTML.
+  read-only `GtkTextView`, sidebar, search, zoom, recent menu. It enables all
+  GFM flags and all Markdown Extra flags.
 - `src/parser.c` — pure Markdown -> AST (`MdNode`) plus `md_render_html()`; GLib
   only.
-- `src/render.c` — AST -> `GtkTextBuffer` with named `GtkTextTag`s, image
-  loading via libsoup.
+- `src/render.c` — AST -> `GtkTextBuffer` with named `GtkTextTag`s, adaptive
+  anchored widgets for tables and images, image loading via libsoup, optional
+  Graphviz rendering for `dot`/`graphviz` fences, and Pikchr rendering through
+  the vendored C library.
 - `src/recent.c` — recently opened files: read/add/write of one absolute path
   per line in `<XDG config dir>/shiny-chainsaw/recent.txt`, most recent first,
   capped at `MD_RECENT_MAX` (10). GLib only, so it is testable headlessly.
@@ -103,8 +109,9 @@ GLib-only; GTK touches only `app.c`/`render.c`. Breaking this breaks the headles
 tests.
 
 **One parser, feature flags**: CommonMark is the core; GFM and Markdown Extra are
-`MdFeature` bit flags in `MdOptions`, not separate parsers. Extra flags exist in
-the header but are unimplemented (see `docs/roadmap.md`).
+`MdFeature` bit flags in `MdOptions`, not separate parsers. Extra support covers
+tables, definition lists, footnotes, abbreviations, and special attributes; the
+official Markdown Extra docs are the source of truth (there is no spec suite).
 
 ## Environment quirks
 
@@ -163,6 +170,9 @@ create` can delete the whole release when any asset upload fails.
   any change that touches memory before merging.
 - **Security**: escape user content before it reaches a markup/rendering layer;
   no fixed-size buffers.
+- **Rendering**: monospace is for code spans and code blocks only. Do not add
+  monospace-only layouts for prose, raw HTML, tables, or diagram fallbacks;
+  those must use proportional, adaptive widgets that wrap with the window.
 
 ## Status
 
@@ -171,9 +181,11 @@ CommonMark block/inline parsing and the AST satisfy the vendored spec suites
 (incl. nesting), blockquotes, code, links/images, emphasis, GFM tables
 (glyph-width aligned), strikethrough, task lists, autolinks (bare `www.`,
 `http://`, `ftp://`, e-mail, `mailto:`/`xmpp:`), GFM raw-HTML grammar and the
-disallowed-raw-HTML filter, HTML comments (passed through as raw HTML), image
-rendering, file open/search/zoom/shortcuts, live reload of the open file, and a
-recent-files list persisted in the user config dir. Not implemented: Markdown
-Extra.
+disallowed-raw-HTML filter, Markdown Extra tables, definition lists, footnotes,
+abbreviations and special attributes, local Graphviz and Pikchr diagram
+fences, adaptive table/image rendering, proportional raw HTML, file
+open/search/zoom/shortcuts, live reload of the open file, and a recent-files
+list persisted in the user config dir. GNOME integration follows the dark
+colour scheme and focuses the existing window when another file is opened.
 
 Details: `docs/roadmap.md`, `docs/design-notes.md`, `CHANGELOG.md`.

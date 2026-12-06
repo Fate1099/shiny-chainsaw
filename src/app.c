@@ -785,6 +785,11 @@ static void render_markdown(MdApp* app, const gchar* markdown)
     md_options_set(&opts, MD_FEATURE_GFM_TASKLISTS, TRUE);
     md_options_set(&opts, MD_FEATURE_GFM_AUTOLINKS, TRUE);
     md_options_set(&opts, MD_FEATURE_GFM_RAW_HTML, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_TABLES, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_DEFINITION_LISTS, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_FOOTNOTES, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_ABBREVIATIONS, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_ATTRIBUTES, TRUE);
     MdNode* doc = md_parse(markdown, &opts, &error);
     if (doc == NULL)
     {
@@ -863,7 +868,6 @@ static void md_app_open(GApplication* application, GFile** files, gint n_files, 
 {
     (void)hint;
     MdApp* app = MD_APP(application);
-    gboolean had_window = (app->window != NULL);
     for (gint i = 0; i < n_files; i++)
     {
         gchar* path = g_file_get_path(files[i]);
@@ -873,8 +877,9 @@ static void md_app_open(GApplication* application, GFile** files, gint n_files, 
             g_free(path);
         }
     }
-    if (!had_window)
-        g_application_activate(application); /* build the window; opens queued files */
+    /* Build the window on first launch, or present/focus the reused window on
+     * a handoff. GtkApplication supplies the launch activation token here. */
+    g_application_activate(application);
 }
 
 /* ------------------------------------------------------------------ */
@@ -973,9 +978,43 @@ static void md_app_dispose(GObject* object)
     G_OBJECT_CLASS(md_app_parent_class)->dispose(object);
 }
 
+static gboolean system_prefers_dark_theme(void)
+{
+    const gchar* env_theme = g_getenv("GTK_THEME");
+    if (env_theme != NULL && strstr(env_theme, "dark") != NULL)
+        return TRUE;
+
+    GSettingsSchemaSource* source = g_settings_schema_source_get_default();
+    if (source == NULL)
+        return FALSE;
+    GSettingsSchema* schema =
+        g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE);
+    if (schema == NULL)
+        return FALSE;
+    GSettings* settings = g_settings_new("org.gnome.desktop.interface");
+    gchar* scheme = g_settings_get_string(settings, "color-scheme");
+    gboolean dark = g_strcmp0(scheme, "prefer-dark") == 0;
+    g_free(scheme);
+    g_object_unref(settings);
+    g_settings_schema_unref(schema);
+    return dark;
+}
+
+static void md_app_startup(GApplication* application)
+{
+    G_APPLICATION_CLASS(md_app_parent_class)->startup(application);
+    g_set_application_name("Shiny Chainsaw");
+    gtk_window_set_default_icon_name("io.github.Fate1099.shiny-chainsaw");
+
+    GtkSettings* settings = gtk_settings_get_default();
+    if (settings != NULL && system_prefers_dark_theme())
+        g_object_set(settings, "gtk-application-prefer-dark-theme", TRUE, NULL);
+}
+
 static void md_app_class_init(MdAppClass* klass)
 {
     G_OBJECT_CLASS(klass)->dispose = md_app_dispose;
+    G_APPLICATION_CLASS(klass)->startup = md_app_startup;
     G_APPLICATION_CLASS(klass)->activate = md_app_activate;
     G_APPLICATION_CLASS(klass)->open = md_app_open;
 }

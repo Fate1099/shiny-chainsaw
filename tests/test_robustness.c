@@ -18,6 +18,11 @@ static MdOptions gfm_all(void)
     md_options_set(&opts, MD_FEATURE_GFM_TASKLISTS, TRUE);
     md_options_set(&opts, MD_FEATURE_GFM_AUTOLINKS, TRUE);
     md_options_set(&opts, MD_FEATURE_GFM_RAW_HTML, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_TABLES, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_DEFINITION_LISTS, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_FOOTNOTES, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_ABBREVIATIONS, TRUE);
+    md_options_set(&opts, MD_FEATURE_EXTRA_ATTRIBUTES, TRUE);
     return opts;
 }
 
@@ -79,22 +84,68 @@ int main(void)
 
     /* Truncated constructs: every one used to read one character too far. */
     static const char* truncated[] = {
-        "- [",      "- []",       "- [x",
-        "[",        "![",         "[]",
-        "[a](",     "[a](b",      "[a](b\\",
-        "[a](b\\)", "[a](\"",     "[a](b\"c",
-        "[a](<b",   "[a]:",       "[a]: <",
-        "[a]: <>",  "[a]: (",     "`",
-        "``",       "````",       "````````````````````````````````",
-        "#",        "#######",    "*a**",
-        "**a*",     "***a**",     "~~a~",
-        "~a",       "> ",         ">",
-        ">>",       "|",          "|:",
-        "|:|",      "|-|",        "||",
-        "<div",     "<script>",   "<script",
-        "<!--",     "<!-- a -->", "\r",
-        "\r\n",     "\n\n\n\n\n", " ",
-        "\t",       "\t\t\t",
+        "- [",
+        "- []",
+        "- [x",
+        "[",
+        "![",
+        "[]",
+        "[a](",
+        "[a](b",
+        "[a](b\\",
+        "[a](b\\)",
+        "[a](\"",
+        "[a](b\"c",
+        "[a](<b",
+        "[a]:",
+        "[a]: <",
+        "[a]: <>",
+        "[a]: (",
+        "`",
+        "``",
+        "````",
+        "````````````````````````````````",
+        "#",
+        "#######",
+        "*a**",
+        "**a*",
+        "***a**",
+        "~~a~",
+        "~a",
+        "> ",
+        ">",
+        ">>",
+        "|",
+        "|:",
+        "|:|",
+        "|-|",
+        "||",
+        "<div",
+        "<script>",
+        "<script",
+        "<!--",
+        "<!-- a -->",
+        "\r",
+        "\r\n",
+        "\n\n\n\n\n",
+        " ",
+        "\t",
+        "\t\t\t",
+        "Term\n:",
+        "Term\n: ",
+        "[^",
+        "[^a",
+        "[^a]:",
+        "*[",
+        "*[HTML",
+        "*[HTML]:",
+        "# H {#id",
+        "# H {#",
+        "~~~{.html",
+        "[a](b){#id",
+        "[a](b){",
+        "![a](b){.x",
+        "Term\n: def\n\n    ",
     };
     for (guint i = 0; i < G_N_ELEMENTS(truncated); i++)
         check("truncated", truncated[i]);

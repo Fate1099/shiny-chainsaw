@@ -5,7 +5,9 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-SOURCES="$(find src tests -type f \( -name '*.c' -o -name '*.h' \) | sort)"
+# pikchr.c is vendored generated C89; do not reformat or lint it.
+SOURCES="$(find src tests -type f \( -name '*.c' -o -name '*.h' \) \
+    ! -name 'pikchr.c' ! -name 'pikchr.h' | sort)"
 if [ -z "$SOURCES" ]; then
     echo "lint: no sources found"
     exit 1

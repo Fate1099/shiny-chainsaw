@@ -1,6 +1,6 @@
 Name:           shiny-chainsaw
 Version:        0.1.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Lightweight Markdown viewer for technical docs
 
 License:        MIT
@@ -14,6 +14,9 @@ BuildRequires:  ninja-build
 BuildRequires:  pkgconfig(glib-2.0)
 BuildRequires:  pkgconfig(gtk+-3.0) >= 3.24
 BuildRequires:  pkgconfig(libsoup-3.0)
+BuildRequires:  pkgconfig(libgvc)
+BuildRequires:  pkgconfig(libcgraph)
+BuildRequires:  pkgconfig(librsvg-2.0)
 
 Requires:       gtk3 >= 3.24
 Requires:       glib2
@@ -57,6 +60,11 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &> /dev/null || :
 %{_mandir}/man1/shiny-chainsaw.1*
 
 %changelog
+* Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.1.0-2
+- Markdown Extra support, adaptive table/image rendering, and local
+  Graphviz/Pikchr diagrams.
+- Fix the desktop icon, startup notification class, and dark-theme following.
+
 * Fri Oct 23 2026 jimipohlers <jimipohlers@outlook.de> - 0.1.0-1
 - First packaged release: CommonMark and GFM rendering, live reload,
   recent-file list, image loading via libsoup.
