@@ -6,16 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
-
-- Wrapped and continued lines inside list items now keep the item's hanging
-  indent instead of falling back to the left margin.
-
 ### Planned
 
 - A CSS theme file in `data/`
 - A Flatpak manifest for Flathub, now that the application id is a
   reverse-DNS one
+
+## [0.2.1] - 2026-12-06
+
+### Fixed
+
+- Wrapped and continued lines inside list items now keep the item's hanging
+  indent instead of falling back to the left margin.
 
 ## [0.2.0] - 2026-12-06
 

@@ -1,3 +1,9 @@
+shiny-chainsaw (0.2.1-1) unstable; urgency=low
+
+  * Keep the hanging indent on continued and wrapped lines in list items.
+
+ -- jimipohlers <jimipohlers@outlook.de>  Sun, 06 Dec 2026 22:28:14 +0100
+
 shiny-chainsaw (0.2.0-1) unstable; urgency=low
 
   * New release: Markdown Extra, local Graphviz and Pikchr diagrams, adaptive

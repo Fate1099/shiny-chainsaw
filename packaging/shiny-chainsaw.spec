@@ -1,5 +1,5 @@
 Name:           shiny-chainsaw
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        Lightweight Markdown viewer for technical docs
 
@@ -60,6 +60,9 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &> /dev/null || :
 %{_mandir}/man1/shiny-chainsaw.1*
 
 %changelog
+* Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.2.1-1
+- Keep the hanging indent on continued and wrapped list lines.
+
 * Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.2.0-1
 - Markdown Extra, local Graphviz and Pikchr diagrams, adaptive tables and
   images, search highlighting, sidebar ellipsis and GNOME integration fixes.
