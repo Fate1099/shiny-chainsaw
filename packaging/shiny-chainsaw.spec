@@ -1,5 +1,5 @@
 Name:           shiny-chainsaw
-Version:        0.2.1
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        Lightweight Markdown viewer for technical docs
 
@@ -60,6 +60,10 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &> /dev/null || :
 %{_mandir}/man1/shiny-chainsaw.1*
 
 %changelog
+* Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.2.2-1
+- Use a read-only arrow cursor, show a hand over links, and make document
+  links clickable.
+
 * Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.2.1-1
 - Keep the hanging indent on continued and wrapped list lines.
 

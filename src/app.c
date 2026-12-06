@@ -39,6 +39,8 @@ struct _MdApp
     guint image_max_width;
     gint search_index;
     double zoom;
+    GdkCursor* arrow_cursor;
+    GdkCursor* hand_cursor;
 };
 
 typedef struct
@@ -778,17 +780,67 @@ static GtkWidget* search_controls_new(MdApp* app)
 /* Document pane                                                       */
 /* ------------------------------------------------------------------ */
 
+static const gchar* link_at_event(GtkTextView* view, GdkWindow* window, gdouble x, gdouble y)
+{
+    GtkTextWindowType type =
+        window != NULL ? gtk_text_view_get_window_type(view, window) : GTK_TEXT_WINDOW_TEXT;
+    gint buffer_x = 0;
+    gint buffer_y = 0;
+    gtk_text_view_window_to_buffer_coords(view, type, (gint)x, (gint)y, &buffer_x, &buffer_y);
+    GtkTextIter iter;
+    gtk_text_view_get_iter_at_location(view, &iter, buffer_x, buffer_y);
+    return md_render_link_at(view, gtk_text_iter_get_offset(&iter));
+}
+
+static void set_text_cursor(GtkTextView* view, GdkCursor* cursor)
+{
+    GdkWindow* window = gtk_text_view_get_window(view, GTK_TEXT_WINDOW_TEXT);
+    if (window != NULL)
+        gdk_window_set_cursor(window, cursor);
+}
+
 static void set_readonly_cursor(GtkWidget* widget, gpointer user_data)
 {
-    (void)user_data;
-    GdkCursor* cursor = gdk_cursor_new_for_display(gdk_display_get_default(), GDK_ARROW);
+    MdApp* app = user_data;
+    set_text_cursor(GTK_TEXT_VIEW(widget), app->arrow_cursor);
+}
+
+static void text_motion(GtkWidget* widget, GdkEventMotion* event, gpointer user_data)
+{
+    MdApp* app = user_data;
     GtkTextView* view = GTK_TEXT_VIEW(widget);
-    gdk_window_set_cursor(gtk_text_view_get_window(view, GTK_TEXT_WINDOW_TEXT), cursor);
-    g_object_unref(cursor);
+    const gchar* uri = link_at_event(view, event->window, event->x, event->y);
+    set_text_cursor(view, uri != NULL ? app->hand_cursor : app->arrow_cursor);
+}
+
+static gboolean text_button_pressed(GtkWidget* widget, GdkEventButton* event, gpointer user_data)
+{
+    (void)user_data;
+    if (event->button != 1)
+        return FALSE;
+
+    GtkTextView* view = GTK_TEXT_VIEW(widget);
+    const gchar* uri = link_at_event(view, event->window, event->x, event->y);
+    if (uri == NULL)
+        return FALSE;
+
+    GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
+    GError* error = NULL;
+    gtk_show_uri_on_window(GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL, uri, event->time,
+                           &error);
+    g_clear_error(&error);
+    return TRUE;
 }
 
 static GtkWidget* document_pane_new(MdApp* app)
 {
+    GdkDisplay* display = gdk_display_get_default();
+    if (display != NULL)
+    {
+        app->arrow_cursor = gdk_cursor_new_for_display(display, GDK_ARROW);
+        app->hand_cursor = gdk_cursor_new_for_display(display, GDK_HAND2);
+    }
+
     app->text_view = gtk_text_view_new();
     gtk_text_view_set_editable(GTK_TEXT_VIEW(app->text_view), FALSE);
     gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(app->text_view), FALSE);
@@ -797,7 +849,10 @@ static GtkWidget* document_pane_new(MdApp* app)
     gtk_text_view_set_right_margin(GTK_TEXT_VIEW(app->text_view), 40);
     gtk_text_view_set_top_margin(GTK_TEXT_VIEW(app->text_view), 20);
     gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(app->text_view), 20);
-    g_signal_connect(app->text_view, "realize", G_CALLBACK(set_readonly_cursor), NULL);
+    gtk_widget_add_events(app->text_view, GDK_POINTER_MOTION_MASK | GDK_BUTTON_PRESS_MASK);
+    g_signal_connect(app->text_view, "realize", G_CALLBACK(set_readonly_cursor), app);
+    g_signal_connect(app->text_view, "motion-notify-event", G_CALLBACK(text_motion), app);
+    g_signal_connect(app->text_view, "button-press-event", G_CALLBACK(text_button_pressed), app);
 
     GtkWidget* scrolled = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC,
@@ -1048,6 +1103,8 @@ static void md_app_dispose(GObject* object)
     g_clear_pointer(&app->search_matches, g_array_unref);
     g_clear_pointer(&app->session, g_object_unref);
     g_clear_pointer(&app->css, g_object_unref);
+    g_clear_pointer(&app->arrow_cursor, g_object_unref);
+    g_clear_pointer(&app->hand_cursor, g_object_unref);
     g_clear_pointer(&app->base_dir, g_free);
     g_clear_pointer(&app->current_path, g_free);
     g_clear_pointer(&app->current_markdown, g_free);

@@ -195,6 +195,45 @@ void md_render_cancel_loads(GtkTextView* view)
     }
 }
 
+typedef struct
+{
+    gint start;
+    gint end;
+    gchar* uri;
+} MdLinkSpan;
+
+static void link_span_free(gpointer data)
+{
+    MdLinkSpan* span = data;
+    g_free(span->uri);
+    g_free(span);
+}
+
+static GPtrArray* view_links(GtkTextView* view)
+{
+    gpointer p = g_object_get_data(G_OBJECT(view), "md-link-spans");
+    if (p == NULL)
+    {
+        p = g_ptr_array_new_with_free_func(link_span_free);
+        g_object_set_data_full(G_OBJECT(view), "md-link-spans", p,
+                               (GDestroyNotify)g_ptr_array_unref);
+    }
+    return p;
+}
+
+const gchar* md_render_link_at(GtkTextView* view, gint offset)
+{
+    g_return_val_if_fail(GTK_IS_TEXT_VIEW(view), NULL);
+    GPtrArray* links = view_links(view);
+    for (guint i = 0; i < links->len; i++)
+    {
+        MdLinkSpan* span = g_ptr_array_index(links, i);
+        if (offset >= span->start && offset < span->end)
+            return span->uri;
+    }
+    return NULL;
+}
+
 static void md_image_load_free(MdImageLoad* data)
 {
     g_object_unref(data->image);
@@ -635,8 +674,20 @@ static void render_inline_children(const MdNode* node, RenderCtx* ctx)
             insert_text(ctx, child->literal, NULL);
             break;
         case MD_NODE_LINK:
+        {
+            gint start = gtk_text_buffer_get_char_count(ctx->buffer);
             render_inline_tagged(child, ctx->link, ctx);
+            gint end = gtk_text_buffer_get_char_count(ctx->buffer);
+            if (child->literal != NULL && end > start)
+            {
+                MdLinkSpan* span = g_new0(MdLinkSpan, 1);
+                span->start = start;
+                span->end = end;
+                span->uri = g_strdup(child->literal);
+                g_ptr_array_add(view_links(ctx->view), span);
+            }
             break;
+        }
         case MD_NODE_FOOTNOTE_REF:
         {
             gchar* label = g_strdup_printf("[%d]", child->footnote_number);
@@ -1157,6 +1208,7 @@ void md_render_to_buffer(const MdNode* doc, const MdRenderOptions* options)
 
     GtkTextBuffer* buffer = gtk_text_view_get_buffer(options->view);
     md_render_cancel_loads(options->view);
+    g_ptr_array_set_size(view_links(options->view), 0);
 
     RenderCtx ctx = {0};
     ctx.buffer = buffer;

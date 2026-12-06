@@ -39,6 +39,13 @@ void md_render_to_buffer(const MdNode* doc, const MdRenderOptions* options);
  */
 void md_render_cancel_loads(GtkTextView* view);
 
+/**
+ * Return the link target covering a buffer offset, or NULL when the offset is
+ * not inside a rendered link. The returned string is owned by the renderer and
+ * remains valid until the next render.
+ */
+const gchar* md_render_link_at(GtkTextView* view, gint offset);
+
 G_END_DECLS
 
 #endif /* MD_RENDER_H */

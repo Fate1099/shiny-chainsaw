@@ -12,6 +12,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A Flatpak manifest for Flathub, now that the application id is a
   reverse-DNS one
 
+## [0.2.2] - 2026-12-06
+
+### Fixed
+
+- The read-only document view uses an arrow cursor instead of an I-beam, and
+  switches to a hand cursor over links.
+- Links in the document view are clickable and open in the system browser.
+
 ## [0.2.1] - 2026-12-06
 
 ### Fixed

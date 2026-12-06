@@ -1,3 +1,10 @@
+shiny-chainsaw (0.2.2-1) unstable; urgency=low
+
+  * Use an arrow cursor in the read-only view, show a hand cursor over links,
+    and make document links clickable.
+
+ -- jimipohlers <jimipohlers@outlook.de>  Sun, 06 Dec 2026 22:36:44 +0100
+
 shiny-chainsaw (0.2.1-1) unstable; urgency=low
 
   * Keep the hanging indent on continued and wrapped lines in list items.

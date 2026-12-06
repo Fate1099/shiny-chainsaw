@@ -348,6 +348,11 @@ int main(void)
 #endif
     assert(images->len >= expected_images);
 
+    /* Text-view links expose their target for cursor/click handling. */
+    gint link_offset = 0;
+    assert(buffer_offset_of(buffer, "link", &link_offset));
+    assert(g_strcmp0(md_render_link_at(view, link_offset), "https://example.com") == 0);
+
     /* Wrapped/continued list lines keep the hanging indent of the item. */
     MdNode* lists = parse_all("- first line\n"
                               "  continued line\n"
