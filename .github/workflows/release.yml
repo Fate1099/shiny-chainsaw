@@ -110,6 +110,11 @@ jobs:
     permissions:
       contents: write
       issues: write
+    env:
+      # This job has no checkout, and Actions does not export a token to `gh`
+      # automatically. Both must be set for the release commands to work.
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v4
@@ -118,14 +123,14 @@ jobs:
 
       - name: Create the release
         run: |
-          files="$(find artifacts -type f)"
+          mapfile -t files < <(find artifacts -type f)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" $files --clobber
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else
             gh release create "$GITHUB_REF_NAME" \
               --title "Shiny Chainsaw $GITHUB_REF_NAME" \
               --generate-notes \
-              $files 2> release-error.txt
+              "${files[@]}" 2>&1 | tee release-error.txt
           fi
         continue-on-error: true
 
@@ -143,5 +148,3 @@ jobs:
             $(cat release-error.txt)
             ```"
           fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
