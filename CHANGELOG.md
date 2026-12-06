@@ -42,6 +42,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the existing window instead of leaving the desktop launch spinner behind.
 - The desktop entry points at the installed reverse-DNS icon and declares
   `StartupWMClass`, and the app follows the GNOME dark colour scheme.
+- Graphviz rendering builds against both the pre-13 and 13+ `gvRenderData`
+  APIs, so the Debian packages build again.
 
 ## [0.1.0] - 2026-10-23
 

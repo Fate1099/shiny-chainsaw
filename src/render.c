@@ -351,7 +351,13 @@ static GBytes* graphviz_png(const char* source, const char* engine)
     if (gvLayout(gvc, graph, (char*)engine) == 0)
     {
         char* data = NULL;
+        /* Graphviz 13 changed gvRenderData()'s length parameter from
+         * unsigned int to size_t; the old agnew() macro was removed then. */
+#ifdef agnew
+        unsigned int len = 0;
+#else
         size_t len = 0;
+#endif
         if (gvRenderData(gvc, graph, (char*)"png", &data, &len) == 0 && data != NULL)
         {
             result = g_bytes_new(data, len);
