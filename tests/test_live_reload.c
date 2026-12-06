@@ -32,6 +32,62 @@ static void pump_until(GtkTextBuffer* buffer, const char* needle)
     }
 }
 
+static GtkWidget* find_widget(GtkWidget* widget, GType type)
+{
+    if (G_TYPE_CHECK_INSTANCE_TYPE(widget, type))
+        return widget;
+    if (GTK_IS_CONTAINER(widget))
+    {
+        GList* children = gtk_container_get_children(GTK_CONTAINER(widget));
+        for (GList* l = children; l != NULL; l = l->next)
+        {
+            GtkWidget* found = find_widget(GTK_WIDGET(l->data), type);
+            if (found != NULL)
+            {
+                g_list_free(children);
+                return found;
+            }
+        }
+        g_list_free(children);
+    }
+    return NULL;
+}
+
+static gboolean match_has_tag(GtkTextBuffer* buffer, const gchar* needle, const gchar* tag_name)
+{
+    GtkTextIter start, match_start, match_end;
+    gtk_text_buffer_get_start_iter(buffer, &start);
+    if (!gtk_text_iter_forward_search(&start, needle, GTK_TEXT_SEARCH_TEXT_ONLY, &match_start,
+                                      &match_end, NULL))
+        return FALSE;
+
+    GtkTextTag* tag = gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(buffer), tag_name);
+    if (tag == NULL)
+        return FALSE;
+    GSList* tags = gtk_text_iter_get_tags(&match_start);
+    gboolean found = FALSE;
+    for (GSList* l = tags; l != NULL; l = l->next)
+    {
+        if (l->data == tag)
+        {
+            found = TRUE;
+            break;
+        }
+    }
+    g_slist_free(tags);
+    return found;
+}
+
+static void pump_until_tag(GtkTextBuffer* buffer, const gchar* needle, const gchar* tag_name)
+{
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (g_get_monotonic_time() < deadline && !match_has_tag(buffer, needle, tag_name))
+    {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(20000);
+    }
+}
+
 int main(void)
 {
     if (!gtk_init_check(NULL, NULL))
@@ -121,6 +177,45 @@ int main(void)
     g_application_open(G_APPLICATION(app), &handoff, 1, "");
     g_object_unref(handoff);
     assert(buffer_contains(buffer, "Handoff"));
+
+    GtkWindow* window = gtk_application_get_active_window(GTK_APPLICATION(app));
+    assert(window != NULL);
+
+    /* The outline column ellipsizes and expands to the sidebar width. */
+    GtkWidget* outline = find_widget(GTK_WIDGET(window), GTK_TYPE_TREE_VIEW);
+    assert(outline != NULL);
+    GtkTreeViewColumn* column = gtk_tree_view_get_column(GTK_TREE_VIEW(outline), 0);
+    assert(column != NULL);
+    gboolean expand = FALSE;
+    g_object_get(column, "expand", &expand, NULL);
+    assert(expand);
+    GList* renderers = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(column));
+    assert(renderers != NULL);
+    PangoEllipsizeMode ellipsize = PANGO_ELLIPSIZE_NONE;
+    g_object_get(renderers->data, "ellipsize", &ellipsize, NULL);
+    assert(ellipsize == PANGO_ELLIPSIZE_END);
+    g_list_free(renderers);
+
+    /* Search highlights the current match and all other matches. */
+    GAction* search = g_action_map_lookup_action(G_ACTION_MAP(app), "search");
+    assert(search != NULL);
+    g_action_activate(search, NULL);
+    GtkWidget* search_entry = find_widget(GTK_WIDGET(window), GTK_TYPE_SEARCH_ENTRY);
+    assert(search_entry != NULL);
+    gtk_entry_set_text(GTK_ENTRY(search_entry), "Handoff");
+    pump_until_tag(buffer, "Handoff", "md-search");
+    pump_until_tag(buffer, "Handoff", "md-search-current");
+    assert(match_has_tag(buffer, "Handoff", "md-search"));
+    assert(match_has_tag(buffer, "Handoff", "md-search-current"));
+
+    gtk_entry_set_text(GTK_ENTRY(search_entry), "");
+    gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+    while (g_get_monotonic_time() < deadline && match_has_tag(buffer, "Handoff", "md-search"))
+    {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(20000);
+    }
+    assert(!match_has_tag(buffer, "Handoff", "md-search"));
 
     g_object_unref(app);
     g_remove(path);

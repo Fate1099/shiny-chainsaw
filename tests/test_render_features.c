@@ -308,8 +308,9 @@ int main(void)
     gint table_before = widget_width_request(table_parent);
     assert(table_before > 0);
 
-    /* Shrinking the window must rescale the picture and narrow the table. */
-    gtk_window_resize(GTK_WINDOW(window), 420, 700);
+    /* Shrinking the view must rescale the picture and narrow the table. */
+    GtkAllocation narrow = {0, 0, 400, 600};
+    g_signal_emit_by_name(view_widget, "size-allocate", &narrow);
     pump_until_width_changes(picture, image_before, 2000);
     gint image_after = widget_width_request(picture);
     assert(image_after < image_before);

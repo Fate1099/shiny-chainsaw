@@ -215,7 +215,7 @@ static GdkPixbuf* decode_pixbuf(const guchar* bytes, gsize len)
 
 /* Scale down (never up) to the cap, or to the viewport width when max_width
  * is 0. Queried at load time so it tracks the window as images arrive. */
-static GdkPixbuf* scale_pixbuf_to_fit(GdkPixbuf* pixbuf, GtkTextView* view, guint max_width)
+static GdkPixbuf* scale_pixbuf_to_fit(GdkPixbuf* pixbuf, gint view_width, guint max_width)
 {
     gint w = gdk_pixbuf_get_width(pixbuf);
     gint h = gdk_pixbuf_get_height(pixbuf);
@@ -225,7 +225,7 @@ static GdkPixbuf* scale_pixbuf_to_fit(GdkPixbuf* pixbuf, GtkTextView* view, guin
     guint maxw = max_width;
     if (maxw == 0)
     {
-        gint avail = gtk_widget_get_allocated_width(GTK_WIDGET(view)) - 80;
+        gint avail = view_width - 80;
         if (avail > 0)
             maxw = (guint)avail;
         else
@@ -244,13 +244,13 @@ static GdkPixbuf* scale_pixbuf_to_fit(GdkPixbuf* pixbuf, GtkTextView* view, guin
 #define MD_IMAGE_PIXBUF_KEY "md-original-pixbuf"
 #define MD_IMAGE_MAXW_KEY "md-image-max-width"
 
-static void image_apply_size(GtkImage* image, GtkTextView* view, guint max_width)
+static void image_apply_width(GtkImage* image, gint view_width, guint max_width)
 {
     GdkPixbuf* original = g_object_get_data(G_OBJECT(image), MD_IMAGE_PIXBUF_KEY);
     if (original == NULL)
         return;
 
-    GdkPixbuf* scaled = scale_pixbuf_to_fit(original, view, max_width);
+    GdkPixbuf* scaled = scale_pixbuf_to_fit(original, view_width, max_width);
     GdkPixbuf* chosen = scaled != NULL ? scaled : original;
     gtk_image_set_from_pixbuf(image, chosen);
     gtk_widget_set_size_request(GTK_WIDGET(image), gdk_pixbuf_get_width(chosen),
@@ -259,12 +259,17 @@ static void image_apply_size(GtkImage* image, GtkTextView* view, guint max_width
         g_object_unref(scaled);
 }
 
+static void image_apply_size(GtkImage* image, GtkTextView* view, guint max_width)
+{
+    image_apply_width(image, gtk_widget_get_allocated_width(GTK_WIDGET(view)), max_width);
+}
+
 static void image_view_resized(GtkWidget* view, GtkAllocation* allocation, gpointer user_data)
 {
-    (void)allocation;
+    (void)view;
     GtkImage* image = GTK_IMAGE(user_data);
     guint max_width = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(image), MD_IMAGE_MAXW_KEY));
-    image_apply_size(image, GTK_TEXT_VIEW(view), max_width);
+    image_apply_width(image, allocation->width, max_width);
 }
 
 static GtkWidget* adaptive_image_new(GdkPixbuf* pixbuf, GtkTextView* view, guint max_width)

@@ -23,6 +23,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Adaptive images and diagrams: they rescale when the text view resizes.
 - Monospace is now reserved for code spans and code blocks; literal raw HTML
   uses proportional text.
+- Sidebar outline entries ellipsize with `…` when the pane is narrower than the
+  heading.
+- Search matches are highlighted in the document, with a stronger highlight for
+  the current match.
 
 ### Fixed
 

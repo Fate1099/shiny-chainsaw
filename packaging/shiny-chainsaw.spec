@@ -1,6 +1,6 @@
 Name:           shiny-chainsaw
 Version:        0.1.0
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        Lightweight Markdown viewer for technical docs
 
 License:        MIT
@@ -60,6 +60,10 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &> /dev/null || :
 %{_mandir}/man1/shiny-chainsaw.1*
 
 %changelog
+* Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.1.0-5
+- Ellipsize long sidebar outline entries.
+- Highlight all search matches and the current match.
+
 * Sun Dec 06 2026 jimipohlers <jimipohlers@outlook.de> - 0.1.0-4
 - Paint zebra stripes on the table cell containers so they are visible.
 

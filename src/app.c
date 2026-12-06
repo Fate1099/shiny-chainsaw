@@ -25,7 +25,9 @@ struct _MdApp
     GPtrArray* pending_files; /* of gchar*, opened once the window exists */
     GPtrArray* recent_files;  /* of gchar*, most recently opened first */
     GArray* search_matches;   /* of SearchMatch */
-    GMenu* recent_menu;       /* "Open recent" submenu, rebuilt on every open */
+    GtkTextTag* search_tag;
+    GtkTextTag* search_current_tag;
+    GMenu* recent_menu; /* "Open recent" submenu, rebuilt on every open */
     SoupSession* session;
     GtkCssProvider* css;        /* zoom styling, added once to the screen */
     gchar* base_dir;            /* dir of the currently open file, for image paths */
@@ -59,6 +61,7 @@ G_DEFINE_TYPE(MdApp, md_app, GTK_TYPE_APPLICATION)
 #define MD_MANUAL_RESOURCE "/io/github/Fate1099/shiny-chainsaw/manual.md"
 
 static void render_markdown(MdApp* app, const gchar* markdown);
+static void clear_search_highlights(MdApp* app);
 
 static void set_placeholder(MdApp* app)
 {
@@ -164,6 +167,8 @@ static void search_toggled(GtkToggleButton* button, gpointer user_data)
     gtk_widget_set_visible(app->search_controls, active);
     if (active)
         gtk_widget_grab_focus(app->search_entry);
+    else
+        clear_search_highlights(app);
 }
 
 /* ------------------------------------------------------------------ */
@@ -263,6 +268,74 @@ static void update_search_label(MdApp* app)
     gtk_label_set_text(GTK_LABEL(app->search_results), msg);
 }
 
+static void ensure_search_tags(MdApp* app)
+{
+    if (app->search_tag != NULL)
+        return;
+
+    GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(app->text_view));
+    GtkStyleContext* style = gtk_widget_get_style_context(app->text_view);
+    GdkRGBA background;
+    GdkRGBA foreground;
+    gtk_style_context_get_background_color(style, GTK_STATE_FLAG_SELECTED, &background);
+    gtk_style_context_get_color(style, GTK_STATE_FLAG_SELECTED, &foreground);
+    if (background.alpha <= 0.01)
+    {
+        background.red = 0.2;
+        background.green = 0.5;
+        background.blue = 0.9;
+        background.alpha = 1.0;
+    }
+
+    GdkRGBA soft = background;
+    soft.alpha = 0.45;
+    app->search_tag = gtk_text_buffer_create_tag(buffer, "md-search", "background-rgba", &soft,
+                                                 "foreground-rgba", &foreground, NULL);
+    app->search_current_tag =
+        gtk_text_buffer_create_tag(buffer, "md-search-current", "background-rgba", &background,
+                                   "foreground-rgba", &foreground, NULL);
+}
+
+static void clear_search_highlights(MdApp* app)
+{
+    if (app->search_tag == NULL)
+        return;
+    GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(app->text_view));
+    GtkTextIter start;
+    GtkTextIter end;
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    gtk_text_buffer_remove_tag(buffer, app->search_tag, &start, &end);
+    gtk_text_buffer_remove_tag(buffer, app->search_current_tag, &start, &end);
+}
+
+static void apply_search_highlights(MdApp* app)
+{
+    ensure_search_tags(app);
+    clear_search_highlights(app);
+
+    GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(app->text_view));
+    for (guint i = 0; i < app->search_matches->len; i++)
+    {
+        SearchMatch m = g_array_index(app->search_matches, SearchMatch, i);
+        GtkTextIter start;
+        GtkTextIter end;
+        gtk_text_buffer_get_iter_at_offset(buffer, &start, m.start);
+        gtk_text_buffer_get_iter_at_offset(buffer, &end, m.end);
+        gtk_text_buffer_apply_tag(buffer, app->search_tag, &start, &end);
+    }
+
+    if (app->search_matches->len > 0)
+    {
+        guint idx = (guint)(app->search_index % (gint)app->search_matches->len);
+        SearchMatch m = g_array_index(app->search_matches, SearchMatch, idx);
+        GtkTextIter start;
+        GtkTextIter end;
+        gtk_text_buffer_get_iter_at_offset(buffer, &start, m.start);
+        gtk_text_buffer_get_iter_at_offset(buffer, &end, m.end);
+        gtk_text_buffer_apply_tag(buffer, app->search_current_tag, &start, &end);
+    }
+}
+
 static void goto_search_index(MdApp* app)
 {
     if (app->search_matches->len == 0)
@@ -274,6 +347,7 @@ static void goto_search_index(MdApp* app)
     gtk_text_buffer_get_iter_at_offset(buffer, &iter, m.start);
     gtk_text_buffer_place_cursor(buffer, &iter);
     gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(app->text_view), &iter, 0.0, FALSE, 0.0, 0.0);
+    apply_search_highlights(app);
     update_search_label(app);
 }
 
@@ -306,6 +380,7 @@ static void do_search(MdApp* app)
         }
     }
 
+    apply_search_highlights(app);
     update_search_label(app);
 }
 
@@ -644,8 +719,10 @@ static GtkWidget* sidebar_new(MdApp* app)
     app->outline_view = gtk_tree_view_new();
 
     GtkCellRenderer* renderer = gtk_cell_renderer_text_new();
+    g_object_set(renderer, "ellipsize", PANGO_ELLIPSIZE_END, NULL);
     GtkTreeViewColumn* col =
         gtk_tree_view_column_new_with_attributes("Outline", renderer, "text", 0, NULL);
+    gtk_tree_view_column_set_expand(col, TRUE);
     gtk_tree_view_append_column(GTK_TREE_VIEW(app->outline_view), col);
     g_signal_connect(app->outline_view, "row-activated", G_CALLBACK(outline_activated), app);
 
