@@ -21,6 +21,11 @@ BuildRequires:  pkgconfig(librsvg-2.0)
 Requires:       gtk3 >= 3.24
 Requires:       glib2
 
+# The project was named md-viewer until the 0.2.0 rename; obsolete the old
+# package so upgrades replace it instead of leaving both installed.
+Obsoletes:      md-viewer < %{version}
+Provides:       md-viewer = %{version}
+
 %description
 Shiny Chainsaw is a pure, lightweight Markdown viewer written in C with GTK3.
 It has no runtime dependency on external Markdown renderers; the parser is

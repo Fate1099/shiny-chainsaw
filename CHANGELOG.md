@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- RPM upgrades replace the old `md-viewer` package (the project's name before
+  the 0.2.0 rename) instead of leaving both installed side by side.
+
 ### Planned
 
 - A CSS theme file in `data/`
