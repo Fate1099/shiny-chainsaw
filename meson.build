@@ -21,6 +21,12 @@ add_project_arguments(cc.get_supported_arguments([
 
 gtkdep = dependency('gtk+-3.0', version: '>= 3.24')
 
+# One source of truth for the version in the sources: everything that
+# displays it includes the generated config.h instead of hardcoding a string.
+conf_data = configuration_data()
+conf_data.set_quoted('MD_VERSION', meson.project_version())
+configure_file(output: 'config.h', configuration: conf_data)
+
 # Diagram backends are optional: without them, fences fall back to code blocks.
 graphviz_deps = []
 graphviz_gvc = dependency('libgvc', required: false)

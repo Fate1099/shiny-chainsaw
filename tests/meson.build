@@ -80,7 +80,7 @@ live_reload_test = executable(
     '../src/render.c',
     '../src/shortcuts.c',
   ],
-  include_directories: include_directories('../src'),
+  include_directories: [include_directories('../src'), include_directories('..')],
   dependencies: [test_dep, gtkdep, dependency('libsoup-3.0', version: '>= 3.0')] +
                 graphviz_deps + pikchr_deps,
   link_with: pikchr_lib,

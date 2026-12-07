@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include "app.h"
 #include "parser.h"
 #include "recent.h"
@@ -611,8 +613,9 @@ void md_app_show_about(MdApp* app)
 {
     g_return_if_fail(MD_IS_APP(app));
     gtk_show_about_dialog(GTK_WINDOW(app->window), "program-name", "Shiny Chainsaw", "version",
-                          "0.1.0", "comments", "A lightweight Markdown viewer for technical docs.",
-                          "logo-icon-name", "text-x-generic", NULL);
+                          MD_VERSION, "comments",
+                          "A lightweight Markdown viewer for technical docs.", "logo-icon-name",
+                          "text-x-generic", NULL);
 }
 
 void md_app_show_open_dialog(MdApp* app)

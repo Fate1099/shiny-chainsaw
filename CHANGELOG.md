@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The About dialog shows the version from `meson.build` (injected via a
+  generated `config.h`) instead of a hardcoded string that drifted to 0.1.0.
 - RPM upgrades replace the old `md-viewer` package (the project's name before
   the 0.2.0 rename) instead of leaving both installed side by side.
 
